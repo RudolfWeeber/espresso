@@ -214,6 +214,8 @@ private:
    * @brief Scatter view of @c m_local_force. Its replicas are all-zero
    * outside of a force calculation: they are zero-filled on creation, and
    * every reduction (@ref contribute_and_reset_force_replicas) zeroes them.
+   * With one thread, the only replica can be @c m_local_force itself
+   * (@ref ScatterViewSingleThread::make_scatter_view).
    */
   std::optional<ScatterForce> m_scatter_force;
 #ifdef ESPRESSO_ROTATION
