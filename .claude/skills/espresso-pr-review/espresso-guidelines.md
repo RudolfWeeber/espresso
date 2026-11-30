@@ -54,6 +54,25 @@ New code builds on what ESPResSo already provides instead of reinventing it.
   and are registered with `python_test(...)` in `testsuite/python/CMakeLists.txt`.
 * A reviewer who suspects a reinvention names the existing component and its path.
 
+### Choice of approach
+
+The PR solves its problem with a fitting method, tool and place in the code.
+
+* The algorithm fits the problem size and access pattern
+  (e.g. cell or Verlet lists instead of all-pairs, an FFT instead of a direct sum, a lookup instead of a search).
+* The numerical method fits the accuracy and stability needs
+  (e.g. `atan2` instead of `acos` near the ends of its range, a stable summation for large sums).
+* The parallelization tool fits the task: Kokkos or OpenMP for node-level work, MPI for distributed data,
+  the existing halo and ghost mechanisms for neighbor data.
+* The language layer fits: performance-critical loops in C++, user-facing setup and convenience in Python,
+  configuration through the script interface.
+* The change sits at the right level: a fix at the root cause rather than a workaround at one call site;
+  a general mechanism only when there is more than one user.
+* Tests use the cheapest check that proves the behavior: a C++ unit test for isolated logic,
+  a Python test for user-visible behavior, an analytical reference rather than a stored number.
+* When a clearly better-fitting tool or approach exists, the reviewer names it, with its path or a reference,
+  and states the trade-off. When the choice is debatable, it is a question for the human reviewer, not a finding.
+
 ## Checks
 
 ### C++ core
