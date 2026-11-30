@@ -81,7 +81,7 @@ output="${work_dir}/report.md"
 echo "Running AI-based review of ${mode} ${target} (this takes several minutes)..." >&2
 
 # Read-only git and gh access; posting, pushing and checkout changes are denied.
-if ! (cd "${repo_root}" && claude -p "/espresso-pr-review ${target} --output ${output}" \
+if ! (cd "${repo_root}" && claude --model opus -p "/espresso-pr-review ${target} --output ${output}" \
     --permission-mode acceptEdits --add-dir "${work_dir}" \
     --allowedTools "Read" "Write" "Edit" "Glob" "Grep" "Agent" "Skill" \
       "Bash(git:*)" "Bash(gh pr view:*)" "Bash(gh issue view:*)" \
