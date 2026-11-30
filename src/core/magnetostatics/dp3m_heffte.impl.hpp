@@ -1335,8 +1335,9 @@ inline double dp3m_k_space_error(double box_size, int mesh, int cao,
   auto const cotangent_sum = math::get_analytic_cotangent_sum_kernel(cao);
   auto const mesh_i = 1. / static_cast<double>(mesh);
   auto const alpha_L_i = 1. / alpha_L;
-  auto const mesh_stop = Utils::Vector3i::broadcast(mesh / 2);
-  auto const mesh_start = -mesh_stop;
+  // visit each mode exactly once, with indices in [-mesh/2, mesh - mesh/2)
+  auto const mesh_start = Utils::Vector3i::broadcast(-(mesh / 2));
+  auto const mesh_stop = Utils::Vector3i::broadcast(mesh - mesh / 2);
   auto indices = Utils::Vector3i{};
   auto values = Utils::Vector3d{};
   auto he_q = 0.;

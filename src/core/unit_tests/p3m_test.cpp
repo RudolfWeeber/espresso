@@ -32,6 +32,7 @@
 #include "p3m/FFTBackendLegacy.hpp"
 #include "p3m/FFTBuffersLegacy.hpp"
 #include "p3m/common.hpp"
+#include "p3m/math.hpp"
 
 #include "EspressoCoreGlobalConfig.hpp"
 #include "Particle.hpp"
@@ -43,14 +44,18 @@
 #include <utils/Vector.hpp>
 #include <utils/demangle.hpp>
 #include <utils/index.hpp>
+#include <utils/math/int_pow.hpp>
+#include <utils/math/sqr.hpp>
 
 #include <boost/mpi/collectives/all_gather.hpp>
 #include <boost/mpi/communicator.hpp>
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <memory>
+#include <numbers>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -84,6 +89,60 @@ BOOST_AUTO_TEST_CASE(calc_meshift_true) {
     }
   }
 }
+
+#ifdef ESPRESSO_DP3M
+BOOST_AUTO_TEST_CASE(dp3m_k_space_error_sums_over_all_modes) {
+  auto constexpr box_size = 10.;
+  auto constexpr n_c_part = std::size_t{100u};
+  auto constexpr sum_q2 = 50.;
+  auto constexpr alpha_L = 8.;
+  auto constexpr cao = 3;
+  auto constexpr tol = 1e-12;
+
+  // reference: sum over each of the mesh^3 modes exactly once
+  auto const reference_error = [&](int mesh) {
+    auto const cotangent_sum = math::get_analytic_cotangent_sum_kernel(cao);
+    auto const mesh_i = 1. / static_cast<double>(mesh);
+    auto const first_negative_index = mesh - mesh / 2;
+    auto he_q = 0.;
+    for (int i = 0; i < mesh; ++i) {
+      for (int j = 0; j < mesh; ++j) {
+        for (int k = 0; k < mesh; ++k) {
+          Utils::Vector3i mode{};
+          Utils::Vector3d values{};
+          auto const index = Utils::Vector3i{{i, j, k}};
+          for (unsigned int dim = 0u; dim < 3u; ++dim) {
+            mode[dim] = (index[dim] < first_negative_index) ? index[dim]
+                                                            : index[dim] - mesh;
+            values[dim] = cotangent_sum(mode[dim], mesh_i);
+          }
+          if (mode == Utils::Vector3i{}) {
+            continue;
+          }
+          auto const n2 = static_cast<double>(mode.norm2());
+          auto const [alias1, alias2] =
+              dp3m_tune_aliasing_sums(mode, mesh, mesh_i, cao, 1. / alpha_L);
+          auto const d = alias1 - Utils::sqr(alias2 / Utils::product(values)) /
+                                      Utils::int_pow<3>(n2);
+          if (d > 0. and std::fabs(d / alias1) > round_error_prec) {
+            he_q += d;
+          }
+        }
+      }
+    }
+    return 8. * Utils::sqr(std::numbers::pi) / 3. * sum_q2 *
+           std::sqrt(he_q / static_cast<double>(n_c_part)) /
+           Utils::int_pow<4>(box_size);
+  };
+
+  for (int mesh : {6, 7, 8, 9}) {
+    BOOST_TEST_INFO("mesh = " << mesh);
+    auto const value =
+        dp3m_k_space_error(box_size, mesh, cao, n_c_part, sum_q2, alpha_L);
+    BOOST_CHECK_CLOSE(value, reference_error(mesh), 100. * tol);
+  }
+}
+#endif // ESPRESSO_DP3M
 
 #if defined(ESPRESSO_P3M) or defined(ESPRESSO_DP3M)
 
