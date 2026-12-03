@@ -35,15 +35,26 @@
 #include <thrust/device_vector.h>
 #endif
 
+#include <array>
 #include <cassert>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <tuple>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
 namespace walberla {
+
+/** @brief Which boundary sweep @ref BoundaryHandling may run. */
+enum class BoundaryKernelPolicy {
+  /** The uniform-value sweep when all boundary links have the same value. */
+  automatic,
+  /** Always the sweep with one value per boundary link. */
+  per_link,
+};
 
 /**
  * @brief Boundary class optimized for sparse data.
@@ -54,9 +65,18 @@ namespace walberla {
  *
  * Requires a custom communicator:
  * @ref walberla::field::communication::BoundaryPackInfo.
+ *
+ * @tparam BoundaryClass         Sweep with one value per boundary link.
+ * @tparam UniformBoundaryClass  Optional sweep with one value for all links,
+ *   which runs instead of @p BoundaryClass whenever all links of this rank
+ *   have the same value. The map of node values remains the source of truth.
  */
-template <typename FloatType, typename ValueType, typename BoundaryClass>
+template <typename FloatType, typename ValueType, typename BoundaryClass,
+          typename UniformBoundaryClass = void>
 class BoundaryHandling {
+  static constexpr bool has_uniform_sweep =
+      not std::is_void_v<UniformBoundaryClass>;
+
 private:
   /** Flag for domain cells, i.e. all cells. */
   FlagUID const Domain_flag{"domain"};
@@ -172,9 +192,33 @@ public:
     std::function callback = m_callback;
     m_boundary =
         std::make_shared<BoundaryClass>(m_blocks, value_field_id, callback);
+    if constexpr (has_uniform_sweep) {
+      m_uniform_boundary = std::make_shared<UniformBoundaryClass>(
+          m_blocks, value_field_id, FloatType{0}, FloatType{0}, FloatType{0});
+    }
   }
 
-  void operator()(IBlock *block) { (*m_boundary)(block); }
+  void operator()(IBlock *block) {
+    if constexpr (has_uniform_sweep) {
+      if (m_uniform_active) {
+        (*m_uniform_boundary)(block);
+        return;
+      }
+    }
+    (*m_boundary)(block);
+  }
+
+  /**
+   * @brief Choose which boundary sweeps may run.
+   * Takes effect at the next @ref boundary_update.
+   */
+  void set_kernel_policy(BoundaryKernelPolicy policy) {
+    m_kernel_policy = policy;
+    m_pending_changes = true;
+  }
+
+  /** @brief Whether the uniform-value sweep runs on this rank. */
+  [[nodiscard]] bool uniform_kernel_active() const { return m_uniform_active; }
 
   [[nodiscard]] bool
   node_is_boundary(signed_integral_vector auto const &node) const {
@@ -210,8 +254,12 @@ public:
   /** Assign boundary conditions to boundary cells. */
   void boundary_update() {
     if (m_pending_changes) {
+      // the per-link sweep reads the value of each link from the node map
       m_boundary->template fillFromFlagField<FlagField>(
           m_blocks, m_flag_field_id, Boundary_flag, Domain_flag);
+      if constexpr (has_uniform_sweep) {
+        select_sweep();
+      }
 #if defined(__CUDACC__)
       m_callback.rebuild_flat_map_device(m_local_domain);
 #endif
@@ -232,18 +280,36 @@ public:
 #endif
 
   Vector3<double> get_total_force(IBlock *block) const {
+    if constexpr (has_uniform_sweep) {
+      if (m_uniform_active) {
+        return m_uniform_boundary->getForce(block);
+      }
+    }
     return m_boundary->getForce(block);
   }
 
-  auto const &get_force_vector(IBlock *block) const {
-    using ForceVector = BoundaryClass::ForceVector;
-    auto const force_vector_id = m_boundary->getForceVectorID();
-    auto *forceVector = block->getData<ForceVector>(force_vector_id);
-    forceVector->syncCPU();
-    return m_boundary->getForceVector(block);
-  }
-  auto const &get_index_vector(IBlock const *block) const {
-    return m_boundary->getIndexVector(block);
+  /**
+   * @brief Call @p kernel with the index vector and the force vector of the
+   * active sweep. Element @c i of the force vector is the force on the
+   * boundary link @c i of the index vector, which has members
+   * @c x, @c y, @c z and @c dir.
+   */
+  template <typename Kernel>
+  void visit_link_forces(IBlock *block, Kernel &&kernel) const {
+    auto const visit = [block, &kernel](auto const &sweep) {
+      using ForceVector = std::remove_cvref_t<decltype(sweep)>::ForceVector;
+      auto *force_vector =
+          block->getData<ForceVector>(sweep.getForceVectorID());
+      force_vector->syncCPU();
+      kernel(sweep.getIndexVector(block), sweep.getForceVector(block));
+    };
+    if constexpr (has_uniform_sweep) {
+      if (m_uniform_active) {
+        visit(*m_uniform_boundary);
+        return;
+      }
+    }
+    visit(*m_boundary);
   }
 
 private:
@@ -251,8 +317,78 @@ private:
   BlockDataID m_flag_field_id;
   DynamicValueCallback m_callback;
   std::shared_ptr<BoundaryClass> m_boundary;
+  std::shared_ptr<std::conditional_t<has_uniform_sweep, UniformBoundaryClass,
+                                     BoundaryClass>>
+      m_uniform_boundary;
   CellInterval m_local_domain;
   bool m_pending_changes;
+  bool m_uniform_active{false};
+  BoundaryKernelPolicy m_kernel_policy{BoundaryKernelPolicy::automatic};
+
+  /**
+   * @brief Value shared by all boundary links of this rank.
+   * The links are the ones of the per-link sweep, filled from the node map.
+   * @return The value, zero without links, or nothing if values differ.
+   */
+  std::optional<ValueType> uniform_link_value() const {
+    // exact comparison: Vector3::operator== has a tolerance
+    std::optional<std::array<FloatType, 3>> value;
+    for (auto &block : *m_blocks) {
+      for (auto const &link : m_boundary->getIndexVector(&block)) {
+        auto const link_value =
+            std::array<FloatType, 3>{{link.vel_0, link.vel_1, link.vel_2}};
+        if (not value) {
+          value = link_value;
+        } else if (link_value != *value) {
+          return std::nullopt;
+        }
+      }
+    }
+    if (not value) {
+      return ValueType{FloatType{0}};
+    }
+    return ValueType{(*value)[0], (*value)[1], (*value)[2]};
+  }
+
+  /** @brief Free the index and force vectors of a sweep, on host and device. */
+  template <typename Sweep> void release_links(Sweep &sweep) {
+    using IndexVectors = Sweep::IndexVectors;
+    using ForceVector = Sweep::ForceVector;
+    for (auto &block : *m_blocks) {
+      auto *index_vectors =
+          block.template getData<IndexVectors>(sweep.getIndexVectorID());
+      for (auto const type :
+           {IndexVectors::ALL, IndexVectors::INNER, IndexVectors::OUTER}) {
+        index_vectors->indexVector(type).clear();
+        index_vectors->indexVector(type).shrink_to_fit();
+      }
+      index_vectors->syncGPU();
+      auto *force_vector =
+          block.template getData<ForceVector>(sweep.getForceVectorID());
+      force_vector->forceVector().clear();
+      force_vector->forceVector().shrink_to_fit();
+      force_vector->syncGPU();
+    }
+  }
+
+  /**
+   * @brief Run the uniform-value sweep if all boundary links of this rank
+   * have the same value, else the per-link sweep. Both sweeps list the
+   * links in the same order. The sweep that does not run keeps no links.
+   */
+  void select_sweep() {
+    auto const value = uniform_link_value();
+    m_uniform_active =
+        m_kernel_policy == BoundaryKernelPolicy::automatic and value;
+    if (m_uniform_active) {
+      m_uniform_boundary->setVelocity(*value);
+      m_uniform_boundary->template fillFromFlagField<FlagField>(
+          m_blocks, m_flag_field_id, Boundary_flag, Domain_flag);
+      release_links(*m_boundary);
+    } else {
+      release_links(*m_uniform_boundary);
+    }
+  }
 
   /** Register flags and reset all cells. */
   void flag_reset_kernel(FlagField *flag_field) {

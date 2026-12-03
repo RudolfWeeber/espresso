@@ -94,7 +94,8 @@ protected:
 
   using Kernels = detail::KernelTrait<FloatType, Architecture>;
   using BoundaryModel = BoundaryHandling<FloatType, Vector3<FloatType>,
-                                         typename Kernels::DynamicUBB>;
+                                         typename Kernels::DynamicUBB,
+                                         typename Kernels::UniformUBB>;
   using CollisionModel =
       std::variant<typename Kernels::StreamCollisionModelThermalized,
                    typename Kernels::StreamCollisionModelLeesEdwards>;
@@ -186,6 +187,8 @@ protected:
 
   // boundaries
   std::shared_ptr<BoundaryModel> m_boundary;
+  BoundaryKernelPolicy m_boundary_kernel_policy{
+      BoundaryKernelPolicy::automatic};
 
   // communicators
   std::shared_ptr<BoundaryFullCommunicator> m_boundary_communicator;
@@ -681,6 +684,24 @@ public:
     m_boundary =
         std::make_shared<BoundaryModel>(blocks, m_pdf_field_id, m_flag_field_id,
                                         CellInterval{to_cell(lc), to_cell(uc)});
+    m_boundary->set_kernel_policy(m_boundary_kernel_policy);
+  }
+
+  /**
+   * @brief Choose which boundary sweeps may run.
+   * With @ref BoundaryKernelPolicy::automatic, a rank whose boundary links
+   * all have the same velocity runs the uniform-velocity sweep instead of
+   * the per-link sweep; this gives the same populations.
+   */
+  void set_boundary_kernel_policy(BoundaryKernelPolicy policy) {
+    m_boundary_kernel_policy = policy;
+    m_boundary->set_kernel_policy(policy);
+    m_boundary->boundary_update();
+  }
+
+  /** @brief Whether this rank runs the uniform-velocity boundary sweep. */
+  [[nodiscard]] bool uniform_boundary_kernel_active() const {
+    return m_boundary->uniform_kernel_active();
   }
 
   void on_boundary_add();

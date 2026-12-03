@@ -285,27 +285,28 @@ LBWalberlaImpl<FloatType, Architecture>::get_boundary_force_from_shape(
   auto const &grid_size = get_lattice().get_grid_dimensions();
   for (auto &block : *get_lattice().get_blocks()) {
     auto const offset = get_lattice().get_block_corner(block, true);
-    auto const &force_field = m_boundary->get_force_vector(&block);
-    auto const &index_field = m_boundary->get_index_vector(&block);
-    for (int i = 0; i < raster_flat.size(); i++) {
-      if (raster_flat[i] != 0) {
-        auto node = flat_index_to_node(i);
-        if (get_lattice().node_in_local_halo(node)) {
-          // shift node to local frame
-          node = (node - offset + grid_size) % grid_size;
-          for (int j = 0; j < index_field.size(); j++) {
-            auto neighbor_node = get_neighbor_node(node, index_field[j].dir);
-            if (index_field[j].x == neighbor_node[0] &&
-                index_field[j].y == neighbor_node[1] &&
-                index_field[j].z == neighbor_node[2]) {
-              force[0] += force_field[j].F_0;
-              force[1] += force_field[j].F_1;
-              force[2] += force_field[j].F_2;
+    m_boundary->visit_link_forces(&block, [&](auto const &index_field,
+                                              auto const &force_field) {
+      for (int i = 0; i < raster_flat.size(); i++) {
+        if (raster_flat[i] != 0) {
+          auto node = flat_index_to_node(i);
+          if (get_lattice().node_in_local_halo(node)) {
+            // shift node to local frame
+            node = (node - offset + grid_size) % grid_size;
+            for (int j = 0; j < index_field.size(); j++) {
+              auto neighbor_node = get_neighbor_node(node, index_field[j].dir);
+              if (index_field[j].x == neighbor_node[0] &&
+                  index_field[j].y == neighbor_node[1] &&
+                  index_field[j].z == neighbor_node[2]) {
+                force[0] += force_field[j].F_0;
+                force[1] += force_field[j].F_1;
+                force[2] += force_field[j].F_2;
+              }
             }
           }
         }
       }
-    }
+    });
   }
   return zero_centered_to_md(force);
 }
