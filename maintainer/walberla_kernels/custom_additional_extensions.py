@@ -24,7 +24,9 @@ import numpy as np
 import pystencils as ps
 import pystencils_walberla
 import sympy as sp
+import pystencils_walberla.kernel_selection
 import pystencils_walberla.utility
+from lbmpy.boundaries import NoSlip, UBB
 from lbmpy.boundaries.boundaryhandling import create_lattice_boltzmann_boundary_kernel
 from lbmpy_walberla.additional_data_handler import default_additional_data_handler
 from pystencils import Field, FieldType, Target
@@ -248,6 +250,91 @@ def generate_lb_boundary(
                       namespace=namespace,
                       additional_data_handler=additional_data_handler,
                       template_file=template_file,
+                      **create_kernel_params)
+
+
+class ZeroVelocityCondition(
+        pystencils_walberla.kernel_selection.AbstractConditionNode):
+    """
+    Select ``branch_true`` when all velocity components are zero.
+
+    The velocity components are members of the boundary class,
+    not arguments of its ``run()`` method.
+    """
+
+    def __init__(self, velocity_symbols, branch_true, branch_false):
+        self.velocity_symbols = tuple(velocity_symbols)
+        super().__init__(branch_true, branch_false)
+
+    @property
+    def selection_parameters(self):
+        return set()
+
+    @property
+    def condition_text(self):
+        return " && ".join(f"{s.name} == 0" for s in self.velocity_symbols)
+
+
+def generate_lb_boundary_uniform_velocity(
+        generation_context,
+        class_name,
+        lb_method,
+        velocity_symbols,
+        stencil_info,
+        data_type,
+        field_name='pdfs',
+        streaming_pattern='pull',
+        prev_timestep=Timestep.BOTH,
+        namespace='lbm',
+        template_file="templates/Boundary.tmpl.h",
+        **create_kernel_params,
+):
+    """
+    Generate a velocity bounce-back boundary with one velocity for all links.
+
+    The velocity is a member of the class, so the index vector only holds
+    the link (cell and direction). The class contains two kernels: a pure
+    bounce-back kernel for zero velocity, which only reads the outgoing
+    population of each link, and the density-corrected UBB kernel otherwise.
+    Both store the force on the boundary for each link.
+    """
+    # The no-op casts order the factors of c_i * u like the per-link UBB,
+    # which reads u from the index vector: 6 * c_i * u instead of u * 6 * c_i.
+    # nvcc contracts these products into fused multiply-adds, so the same
+    # order gives the same rounding.
+    ubb = UBB([ps.typing.CastFunc(s, s.dtype) for s in velocity_symbols],
+              dim=lb_method.dim, data_type=data_type,
+              calculate_force_on_boundary=True)
+    bounce_back = NoSlip(calculate_force_on_boundary=True)
+
+    # pylint: disable=unused-argument
+    def kernel_creation_function(
+            field, index_field, stencil, boundary_functor, target=Target.CPU, **kwargs):
+        def kernel_call(functor, name):
+            ast = create_lattice_boltzmann_boundary_kernel(
+                field, index_field, lb_method, functor,
+                streaming_pattern=streaming_pattern,
+                prev_timestep=prev_timestep, target=target, **kwargs)
+            ast.function_name = name
+            return pystencils_walberla.kernel_selection.KernelCallNode(ast)
+
+        return ZeroVelocityCondition(velocity_symbols,
+                                     kernel_call(bounce_back, "bounce_back"),
+                                     kernel_call(ubb, "ubb"))
+    # pylint: enable=unused-argument
+
+    generate_boundary(generation_context,
+                      lb_method.stencil,
+                      class_name,
+                      boundary_object=ubb,
+                      field_name=field_name,
+                      kernel_creation_function=kernel_creation_function,
+                      namespace=namespace,
+                      template_file=template_file,
+                      context_params={
+                          "stencil_info": stencil_info,
+                          "uniform_velocity": [s.name for s in velocity_symbols],
+                      },
                       **create_kernel_params)
 
 

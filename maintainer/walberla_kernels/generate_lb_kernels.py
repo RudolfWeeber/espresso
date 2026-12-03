@@ -299,19 +299,44 @@ def generate_boundary_kernels(ctx, method, data_type):
             content = re.sub(r"#ifdef __CUDACC__[\s\S]+?#endif(?=\n\n|\n//)", pop, content, 1)  # nopep8
             assert push in content
             assert pop in content
+            # The lookup tables (inverse directions, offsets, weights) are
+            # indexed with the direction of the link, which is only known at
+            # runtime. As local arrays, nvcc places them in local memory and
+            # every thread writes them before use. As static arrays, they are
+            # stored once and read through the read-only data cache.
+            content, n_tables = re.subn(
+                r"(?m)^(\s*)const (int32_t|float|double) (\w+) ?\[\] = ",
+                r"\1static const \2 \3[] = ", content)
+            assert n_tables > 0
+        else:
+            # pragmas for nvcc only; clang compiles this file for Kokkos GPU
+            content = content.replace(
+                "#ifdef __CUDACC__", "#if defined(__CUDACC__) && !defined(__clang__)")
         return content
 
-    for _, target_suffix in paramlist(parameters, ("CPU", "GPU")):
-        class_name = f"DynamicUBB{precision_prefix}{target_suffix}"
-        custom_additional_extensions.generate_lb_boundary(
-            ctx, class_name, ubb_dynamic, method,
-            additional_data_handler=ubb_data_handler,
-            streaming_pattern="pull", target=target,
-            template_file="templates/Boundary.tmpl.h")
+    def generate(class_name, target_suffix, generator, *args, **kwargs):
+        generator(ctx, class_name, *args, streaming_pattern="pull",
+                  target=target, template_file="templates/Boundary.tmpl.h",
+                  **kwargs)
         ctx.patch_file(class_name, get_ext_header(target_suffix),
                        patch_boundary_header, target_suffix)
         ctx.patch_file(class_name, get_ext_source(target_suffix),
                        patch_boundary_kernel, target_suffix)
+
+    # one velocity per boundary link
+    for _, target_suffix in paramlist(parameters, ("CPU", "GPU")):
+        generate(f"DynamicUBB{precision_prefix}{target_suffix}", target_suffix,
+                 custom_additional_extensions.generate_lb_boundary,
+                 ubb_dynamic, method, additional_data_handler=ubb_data_handler)
+
+    # one velocity for all boundary links
+    velocity_symbols = [ps.TypedSymbol(f"velocity_{i}", data_type)
+                        for i in range(method.stencil.D)]
+    for _, target_suffix in paramlist(parameters, ("CPU", "GPU")):
+        generate(f"UniformUBB{precision_prefix}{target_suffix}", target_suffix,
+                 custom_additional_extensions.generate_lb_boundary_uniform_velocity,
+                 method, velocity_symbols, ubb_data_handler.stencil_info,
+                 data_type)
 
 
 with code_generation_context.CodeGeneration() as ctx:

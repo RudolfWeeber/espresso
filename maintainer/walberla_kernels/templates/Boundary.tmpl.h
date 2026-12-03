@@ -506,6 +506,20 @@ public:
     BlockDataID getIndexVectorID() const { return indexVectorID; }
     BlockDataID getForceVectorID() const { return forceVectorID; }
 {%- endif %}
+{%- if uniform_velocity is defined %}
+
+    /** @brief Set the velocity of all boundary links. */
+    void setVelocity(Vector3<real_t> const &velocity) {
+        {% for name in uniform_velocity -%}
+        {{name}}_ = velocity[{{loop.index0}}];
+        {% endfor -%}
+    }
+
+    /** @brief Velocity of all boundary links. */
+    Vector3<real_t> getVelocity() const {
+        return Vector3<real_t>({% for name in uniform_velocity %}{{name}}_{{ ", " if not loop.last }}{% endfor %});
+    }
+{%- endif %}
 
 public:
     {{kernel|generate_members(('indexVector', 'indexVectorSize', 'forceVector', 'forceVectorSize'))|indent(4)}}

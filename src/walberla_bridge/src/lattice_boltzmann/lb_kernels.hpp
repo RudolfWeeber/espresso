@@ -31,6 +31,8 @@
 #include "generated_kernels/PackInfoPdfSinglePrecision.h"
 #include "generated_kernels/PackInfoVecDoublePrecision.h"
 #include "generated_kernels/PackInfoVecSinglePrecision.h"
+#include "generated_kernels/UniformUBBDoublePrecision.h"
+#include "generated_kernels/UniformUBBSinglePrecision.h"
 #include "generated_kernels/UpdateVelFromPDFDoublePrecision.h"
 #include "generated_kernels/UpdateVelFromPDFSinglePrecision.h"
 
@@ -67,6 +69,7 @@ struct KernelTrait {
   using PackInfoPdf = pystencils::PackInfoPdfDoublePrecision;
   using PackInfoVec = pystencils::PackInfoVecDoublePrecision;
   using DynamicUBB = lbm::DynamicUBBDoublePrecision;
+  using UniformUBB = lbm::UniformUBBDoublePrecision;
 };
 
 template <> struct KernelTrait<float, lbmpy::Arch::CPU> {
@@ -86,6 +89,7 @@ template <> struct KernelTrait<float, lbmpy::Arch::CPU> {
   using PackInfoPdf = pystencils::PackInfoPdfSinglePrecision;
   using PackInfoVec = pystencils::PackInfoVecSinglePrecision;
   using DynamicUBB = lbm::DynamicUBBSinglePrecision;
+  using UniformUBB = lbm::UniformUBBSinglePrecision;
 };
 
 } // namespace detail

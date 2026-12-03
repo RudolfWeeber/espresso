@@ -33,6 +33,8 @@
 #include "generated_kernels/PackInfoPdfSinglePrecisionCUDA.h"
 #include "generated_kernels/PackInfoVecDoublePrecisionCUDA.h"
 #include "generated_kernels/PackInfoVecSinglePrecisionCUDA.h"
+#include "generated_kernels/UniformUBBDoublePrecisionCUDA.h"
+#include "generated_kernels/UniformUBBSinglePrecisionCUDA.h"
 #include "generated_kernels/UpdateVelFromPDFDoublePrecisionCUDA.h"
 #include "generated_kernels/UpdateVelFromPDFSinglePrecisionCUDA.h"
 
@@ -54,6 +56,7 @@ template <> struct KernelTrait<double, lbmpy::Arch::GPU> {
   using PackInfoPdf = pystencils::PackInfoPdfDoublePrecisionCUDA;
   using PackInfoVec = pystencils::PackInfoVecDoublePrecisionCUDA;
   using DynamicUBB = lbm::DynamicUBBDoublePrecisionCUDA;
+  using UniformUBB = lbm::UniformUBBDoublePrecisionCUDA;
 };
 
 template <> struct KernelTrait<float, lbmpy::Arch::GPU> {
@@ -66,6 +69,7 @@ template <> struct KernelTrait<float, lbmpy::Arch::GPU> {
   using PackInfoPdf = pystencils::PackInfoPdfSinglePrecisionCUDA;
   using PackInfoVec = pystencils::PackInfoVecSinglePrecisionCUDA;
   using DynamicUBB = lbm::DynamicUBBSinglePrecisionCUDA;
+  using UniformUBB = lbm::UniformUBBSinglePrecisionCUDA;
 };
 
 } // namespace detail
