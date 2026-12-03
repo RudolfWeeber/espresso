@@ -80,6 +80,14 @@ endif()
 
 espresso_add_test(SRC LBWalberlaImpl_field_accessors_tests.cpp DEPENDS
                   Boost::mpi)
+espresso_add_test(SRC LBWalberlaImpl_uniform_boundary_tests.cpp DEPENDS
+                  Boost::mpi NUM_PROC 2)
+if(ESPRESSO_BUILD_WITH_CUDA AND WALBERLA_BUILD_WITH_CUDA)
+  espresso_add_test(SRC LBWalberlaImpl_uniform_boundary_tests_cuda.cu DEPENDS
+                    Boost::mpi CUDA::cudart NUM_PROC 2)
+  target_compile_definitions(LBWalberlaImpl_uniform_boundary_tests_cuda
+                             PRIVATE ESPRESSO_TEST_BUILD_FOR_GPU)
+endif()
 if(ESPRESSO_BUILD_WITH_CUDA AND WALBERLA_BUILD_WITH_CUDA)
   espresso_add_test(SRC LBWalberlaImpl_field_accessors_tests_cuda.cu DEPENDS
                     Boost::mpi CUDA::cudart)
