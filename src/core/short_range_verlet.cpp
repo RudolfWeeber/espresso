@@ -27,12 +27,14 @@
 
 #include <config/config.hpp>
 
+#include "bonded_interactions/bonded_interaction_data.hpp"
 #include "cell_system/CellStructure.hpp"
 #include "electrostatics/coulomb.hpp"
 #include "integrators/Propagation.hpp"
 #include "magnetostatics/dipoles.hpp"
 #include "nonbonded_interactions/VerletCriterion.hpp"
 #include "system/System.hpp"
+#include "thermostat.hpp"
 
 #include "short_range_cabana.hpp"
 
@@ -44,6 +46,12 @@ void update_verlet_state(System::System const &system,
   auto const dipolar_cut = system.dipoles.cutoff();
   auto const pair_cutoff = system.get_interaction_range();
   auto const integ_switch = system.propagation->integ_switch;
+  // Between two Verlet rebuilds, the AoSoA velocities are only read by DPD,
+  // thermalized bonds and OIF local forces (four-body bonds).
+  auto const commit_velocity =
+      system.bonded_ias->get_n_thermalized_bonds() != 0 or
+      cell_structure.get_local_dihedral_bond_numbers() != 0 or
+      (system.thermostat->thermo_switch & THERMO_DPD) != 0;
   // When no electrostatics/dipolar/collision cutoff is active, build the
   // criterion variant that compiles those dead per-candidate branches out of
   // the build loop; otherwise the full one. pair_cutoff is the interaction
@@ -60,13 +68,13 @@ void update_verlet_state(System::System const &system,
           system, skin, pair_cutoff, coulomb_cut, dipolar_cut, collision_cut};
     };
     update_cabana_state(cell_structure, make_criterion, pair_cutoff,
-                        integ_switch);
+                        integ_switch, commit_velocity);
   } else {
     auto const make_criterion = [&] {
       return VerletCriterion<GetNonbondedCutoff, false>{
           system, skin, pair_cutoff, coulomb_cut, dipolar_cut, collision_cut};
     };
     update_cabana_state(cell_structure, make_criterion, pair_cutoff,
-                        integ_switch);
+                        integ_switch, commit_velocity);
   }
 }

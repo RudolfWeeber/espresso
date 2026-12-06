@@ -43,13 +43,17 @@
 
 ESPRESSO_ATTR_ALWAYS_INLINE inline void
 commit_particle(Particle const &p, auto const index,
-                CellStructure::AoSoA_pack &aosoa, bool const rebuild) {
-  // Always commit: positions, velocities, charges, directors, dipm
+                CellStructure::AoSoA_pack &aosoa, bool const rebuild,
+                bool const velocity = true) {
+  // Always commit: positions, charges, directors, dipm
   aosoa.set_vector_at(aosoa.position, index, p.pos());
 #ifdef ESPRESSO_ELECTROSTATICS
   aosoa.charge(index) = p.q();
 #endif
-  aosoa.set_vector_at(aosoa.velocity, index, p.v());
+  // Commit when needed: velocities
+  if (velocity) {
+    aosoa.set_vector_at(aosoa.velocity, index, p.v());
+  }
 #if defined(ESPRESSO_GAY_BERNE) or defined(ESPRESSO_DIPOLES)
   aosoa.set_vector_at(aosoa.director, index,
                       Utils::convert_quaternion_to_director(p.quat()));
@@ -169,11 +173,13 @@ ESPRESSO_ATTR_ALWAYS_INLINE inline void link_cell_kokkos(
 // @p make_verlet_criterion is a nullary factory: constructing the criterion
 // fills an O(n_types^2) cutoff table, so it is only invoked when the Verlet
 // list is actually rebuilt, not on every force call.
+// Between two rebuilds, the AoSoA velocities are only refreshed when
+// @p commit_velocity is set.
 template <class execution_space = Kokkos::DefaultHostExecutionSpace>
 ESPRESSO_ATTR_ALWAYS_INLINE inline void
 update_cabana_state(CellStructure &cell_structure,
                     auto const &make_verlet_criterion, double const pair_cutoff,
-                    auto const integ_switch) {
+                    auto const integ_switch, bool const commit_velocity) {
 #ifdef ESPRESSO_CALIPER
   ESPRESSO_CALI_MARK_FUNCTION;
 #endif
@@ -308,9 +314,9 @@ update_cabana_state(CellStructure &cell_structure,
 #endif
     kokkos_parallel_range_for<execution_space>(
         "AoSoA write", std::size_t{0}, n_part,
-        [&unique_particles, &aosoa](int const index) {
+        [&unique_particles, &aosoa, commit_velocity](int const index) {
           auto const &p = *unique_particles.at(index);
-          commit_particle(p, index, aosoa, false);
+          commit_particle(p, index, aosoa, false, commit_velocity);
         });
     Kokkos::fence();
 #ifdef ESPRESSO_CALIPER
