@@ -207,9 +207,11 @@ private:
   std::unique_ptr<Kokkos::View<int *, memory_space>> m_id_to_index;
   std::unique_ptr<ForceType> m_local_force;
   /**
-   * @brief Scatter view of @c m_local_force. Its replicas are all-zero
-   * outside of a force calculation: they are zero-filled on creation, and
-   * every reduction (@ref contribute_and_reset_force_replicas) zeroes them.
+   * @brief Scatter view of @c m_local_force, which is its replica 0.
+   * The other replicas are all-zero outside of a force calculation: they are
+   * zero-filled on creation, and every reduction
+   * (@ref contribute_and_reset_force_replicas) zeroes them.
+   * Torque, dipole field and virial follow the same layout.
    */
   std::optional<ScatterForce> m_scatter_force;
 #ifdef ESPRESSO_ROTATION

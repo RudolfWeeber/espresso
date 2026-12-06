@@ -86,6 +86,39 @@ BOOST_AUTO_TEST_CASE(contribute_and_zero_replicas) {
   }
 }
 
+BOOST_AUTO_TEST_CASE(destination_is_replica_zero) {
+  for (std::size_t const n : {1ul, 171ul, 4099ul}) {
+    ScatterForce scatter_dest("dest", n);
+    ForceType dest = scatter_dest.subview();
+    ForceType reference("reference", n);
+    ScatterForce scatter_reference(reference);
+    auto const replicas = kokkos_scatter_view_replicas(scatter_dest);
+#ifdef KOKKOS_ENABLE_OPENMP
+    // no memory besides the replicas, i.e. none at all with one thread
+    BOOST_REQUIRE_EQUAL(replicas.size(),
+                        Kokkos::OpenMP().concurrency() * 3u * n);
+    BOOST_REQUIRE_EQUAL(replicas.data(), dest.data());
+#endif
+    for (int round = 0; round < 2; ++round) {
+      Kokkos::deep_copy(dest, 0.);
+      scatter(scatter_dest, n);
+      scatter_reference.reset();
+      Kokkos::deep_copy(reference, 0.);
+      scatter(scatter_reference, n);
+      kokkos_contribute_and_zero_replicas(dest, scatter_dest);
+      Kokkos::Experimental::contribute(reference, scatter_reference);
+      BOOST_REQUIRE(std::ranges::all_of(
+          replicas.subspan(std::min(replicas.size(), dest.size())),
+          [](double const value) { return value == 0.; }));
+      for (std::size_t i = 0u; i < n; ++i) {
+        for (int d = 0; d < 3; ++d) {
+          BOOST_REQUIRE_EQUAL(dest(i, d), reference(i, d));
+        }
+      }
+    }
+  }
+}
+
 BOOST_AUTO_TEST_CASE(reduce_and_zero_replicas_partition_overwrite) {
   // partition sizes below, above and at multiples of the block of 512 values
   for (std::size_t const n_replicas : {1ul, 3ul}) {
