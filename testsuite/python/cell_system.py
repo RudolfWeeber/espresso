@@ -152,20 +152,37 @@ class CellSystem(ut.TestCase):
             np.testing.assert_almost_equal(np.copy(p1.pos), ref_pos[1])
             np.testing.assert_almost_equal(np.copy(system.box_l), ref_box)
 
-    @utx.skipIfMissingFeatures(["WCA"])
-    @ut.skipIf(espressomd.has_features("FPE"),
-               "cannot run with FPE instrumentation")
-    def test_verlet_list_overflow(self):
+    @utx.skipIfMissingFeatures(["LENNARD_JONES"])
+    def test_verlet_list_dense_cluster(self):
+        """
+        A dense cluster of particles in an otherwise empty box. The Verlet
+        lists stay enabled and give the forces of the link-cell algorithm.
+        """
         system = self.system
-        # place all particles on top of each other
-        system.part.add(pos=[[0, 0, 0]] * 1000)
-        system.non_bonded_inter[0, 0].wca.set_params(epsilon=1., sigma=0.01)
+        grid = np.arange(0.025, 0.5, 0.05)
+        pos = np.array(np.meshgrid(grid, grid, grid, indexing="ij"))
+        pos = pos.reshape((3, -1)).T
+        rng = np.random.default_rng(seed=42)
+        system.part.add(pos=pos + rng.uniform(-0.005, 0.005, pos.shape))
+        lj = system.non_bonded_inter[0, 0].lennard_jones
+        lj.set_params(epsilon=1., sigma=0.05, cutoff=0.5, shift="auto")
         system.integrator.set_vv()
-
-        system.cell_system.use_verlet_lists = True
         system.time_step = 0.01
-        self.system.integrator.run(0)
-        self.assertFalse(system.cell_system.use_verlet_lists)
+        try:
+            system.cell_system.set_regular_decomposition(
+                use_verlet_lists=False)
+            system.integrator.run(0, recalc_forces=True)
+            f_link_cell = np.copy(system.part.all().f)
+            system.cell_system.set_regular_decomposition(
+                use_verlet_lists=True)
+            system.integrator.run(0, recalc_forces=True)
+            self.assertTrue(system.cell_system.use_verlet_lists)
+            np.testing.assert_allclose(np.copy(system.part.all().f),
+                                       f_link_cell, rtol=1e-10, atol=1e-8)
+        finally:
+            lj.deactivate()
+            system.cell_system.set_regular_decomposition(
+                use_verlet_lists=True)
 
 
 if __name__ == "__main__":

@@ -48,6 +48,12 @@ public:
     initializeData(end - begin, max_neigh);
   }
 
+  /**
+   * @brief Number of neighbors of each particle. A row that overflows keeps
+   * counting, so that the longest row is known after the fill.
+   * ESPResSo allocates rows for the local particles only, which come first in
+   * the particle index; a pair is stored in the row of a local particle.
+   */
   Kokkos::View<int *, MemorySpace> counts;
   Kokkos::View<int **, Kokkos::LayoutRight, MemorySpace> neighbors;
 
@@ -58,9 +64,10 @@ public:
   // https://www.openmp.org/spec-html/5.0/openmpsu9.html
   bool overflow = false;
 
-  // Method to initialize _data without filling neighbors
+  // Method to allocate an empty list
   inline void initializeData(std::size_t const num_particles,
                              std::size_t const max_neigh) {
+    overflow = false;
     counts = Kokkos::View<int *, MemorySpace>("num_neighbors", num_particles);
     neighbors = Kokkos::View<int **, Kokkos::LayoutRight, MemorySpace>(
         Kokkos::view_alloc(MemorySpace{}, Kokkos::WithoutInitializing,
@@ -68,9 +75,10 @@ public:
         num_particles, max_neigh);
   }
 
-  // Method to realloc _data
+  // Method to reallocate an empty list
   inline void reallocData(std::size_t const num_particles,
                           std::size_t const max_neigh) {
+    overflow = false;
     Kokkos::realloc(counts, num_particles);
     Kokkos::realloc(Kokkos::WithoutInitializing, neighbors, num_particles,
                     max_neigh);
@@ -104,8 +112,8 @@ public:
       setOverflow();
     } else {
       neighbors(pid, count) = nid;
-      counts(pid) += 1;
     }
+    counts(pid) = count + 1;
   }
 
   // Non-atomic and load-balanced method to add a neighbor
@@ -123,8 +131,8 @@ public:
       setOverflow();
     } else {
       neighbors(pid, count) = nid;
-      counts(pid) += 1;
     }
+    counts(pid) = count + 1;
   }
 
   // Sorting a neighbor
@@ -165,7 +173,7 @@ public:
   }
 
   KOKKOS_INLINE_FUNCTION
-  auto get_max_counts() {
+  auto get_max_counts() const {
     int max_counts;
     Kokkos::Max<int> max_reduce(max_counts);
     Kokkos::parallel_reduce(
