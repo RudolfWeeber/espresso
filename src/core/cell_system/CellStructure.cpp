@@ -113,34 +113,43 @@ void CellStructure::set_kokkos_handle(std::shared_ptr<KokkosHandle> handle) {
   m_bond_state = std::make_unique<LocalBondState>();
 }
 
-static auto estimate_max_counts(double pair_cutoff,
-                                std::size_t number_of_unique_particles,
-                                double local_box_volume,
-                                std::size_t num_local_particles) {
-  if (std::isinf(pair_cutoff)) {
-    return number_of_unique_particles;
+/**
+ * @brief Row capacity of the Cabana Verlet list.
+ *
+ * A row holds a subset of the neighbors of a local particle within the
+ * interaction range. At the density of the local particles, the number of
+ * neighbors has the mean @f$ \lambda = \rho \frac{4}{3} \pi r^3 @f$ and,
+ * in an ideal gas, the standard deviation @f$ \sqrt{\lambda} @f$. The
+ * capacity lies four standard deviations above the mean. Liquids fluctuate
+ * less. Inhomogeneous systems, e.g. slabs or droplets, need longer rows: the
+ * capacity is at least the longest row of the previous fill plus 1/8. A row
+ * never holds more than all local and ghost particles.
+ *
+ * @param interaction_range     Largest cutoff plus Verlet skin.
+ * @param num_local_particles   Number of local particles.
+ * @param local_box_volume      Volume of the local box.
+ * @param num_unique_particles  Number of local and ghost particles.
+ * @param previous_longest_row  Longest row of the previous fill.
+ */
+static std::size_t verlet_row_capacity(double interaction_range,
+                                       std::size_t num_local_particles,
+                                       double local_box_volume,
+                                       std::size_t num_unique_particles,
+                                       std::size_t previous_longest_row) {
+  if (std::isinf(interaction_range)) {
+    return num_unique_particles;
   }
-  if (pair_cutoff < 0.) {
-    pair_cutoff = 0.;
-  }
-  // Estimate number of neighbors based on local density and cutoff sphere:
-  // volume n_neighbors = rho * (4/3) * pi * r^3, where rho = n_particles /
-  // volume
-  auto const local_density =
-      (local_box_volume > 0. && num_local_particles > 0)
+  auto const range = std::max(interaction_range, 0.);
+  auto const density =
+      (local_box_volume > 0.)
           ? static_cast<double>(num_local_particles) / local_box_volume
           : 0.;
-  auto const cutoff_sphere_volume =
-      (4. / 3.) * std::numbers::pi * Utils::int_pow<3>(pair_cutoff);
-  // account for local fluctuations. Empirical.
-  auto const fluctuation_factor = 2.;
-  auto max_counts = static_cast<std::size_t>(
-      std::ceil(fluctuation_factor * local_density * cutoff_sphere_volume));
-  std::size_t constexpr threshold_num = 16;
-  if (max_counts < threshold_num) {
-    max_counts = std::min(threshold_num, number_of_unique_particles);
-  }
-  return max_counts;
+  auto const mean =
+      density * (4. / 3.) * std::numbers::pi * Utils::int_pow<3>(range);
+  auto const capacity = std::min(std::ceil(mean + 4. * std::sqrt(mean)),
+                                 static_cast<double>(num_unique_particles));
+  return std::max(static_cast<std::size_t>(capacity),
+                  previous_longest_row + previous_longest_row / 8u);
 }
 
 void CellStructure::rebuild_local_properties(double const pair_cutoff) {
@@ -149,16 +158,11 @@ void CellStructure::rebuild_local_properties(double const pair_cutoff) {
 #endif
   assert(m_kokkos_handle);
   auto const num_part = get_unique_particles().size();
+  auto const num_local = get_num_local_particles_cached();
   auto const &system = get_system();
-  auto const local_box_volume = system.local_geo->volume();
-  auto max_counts = estimate_max_counts(pair_cutoff, num_part, local_box_volume,
-                                        get_num_local_particles_cached());
-#ifdef ESPRESSO_COLLISION_DETECTION
-  if (system.has_collision_detection_enabled()) {
-    // TODO: use other types of Verlet list data structures
-    max_counts = num_part * 2ul;
-  }
-#endif
+  auto const row_capacity =
+      verlet_row_capacity(pair_cutoff, num_local, system.local_geo->volume(),
+                          num_part, m_verlet_longest_row);
   if (m_local_force) { // local properties are reallocated
     if (get_local_force().extent(0) == num_part) {
       // Extents unchanged (always the case with a single MPI rank): zero the
@@ -197,7 +201,6 @@ void CellStructure::rebuild_local_properties(double const pair_cutoff) {
     // Resize particle views using AoSoA_pack's resize method
     m_aosoa->resize(num_part);
     kokkos_deep_copy(execution_space{}, m_aosoa->flags, uint8_t{0});
-    m_verlet_list_cabana->reallocData(num_part, max_counts);
   } else { // local properties are initialized
     m_local_force = std::make_unique<ForceType>("local_force", num_part);
     m_scatter_force.emplace(
@@ -222,9 +225,9 @@ void CellStructure::rebuild_local_properties(double const pair_cutoff) {
     m_aosoa->resize(num_part);
     kokkos_deep_copy(execution_space{}, m_aosoa->flags, uint8_t{0});
 
-    m_verlet_list_cabana =
-        std::make_unique<ListType>(0ul, num_part, max_counts);
+    m_verlet_list_cabana = std::make_unique<ListType>(0ul, num_local, 0ul);
   }
+  realloc_verlet_list_cabana(num_local, row_capacity);
 #ifdef ESPRESSO_NPT
   if (not m_local_virial) {
     m_local_virial = std::make_unique<VirialType>("local_virial");
@@ -234,6 +237,34 @@ void CellStructure::rebuild_local_properties(double const pair_cutoff) {
     reset_virial_replicas_if_dirty();
   }
 #endif
+}
+
+void CellStructure::realloc_verlet_list_cabana(std::size_t num_rows,
+                                               std::size_t row_capacity) {
+  auto &list = *m_verlet_list_cabana;
+  try {
+    list.reallocData(num_rows, row_capacity);
+  } catch (std::runtime_error const &) {
+    // Kokkos reports a failed allocation as std::runtime_error
+    list.initializeData(num_rows, 0ul);
+    m_verlet_longest_row = 0ul;
+    use_verlet_list = false;
+    runtimeWarningMsg() << "Not enough memory for a Verlet list with "
+                        << row_capacity
+                        << " neighbors per particle. Falling back to the "
+                           "link cell algorithm.";
+  }
+}
+
+bool CellStructure::grow_overflowed_verlet_list_cabana() {
+  auto &list = *m_verlet_list_cabana;
+  m_verlet_longest_row =
+      static_cast<std::size_t>(std::max(0, list.get_max_counts()));
+  if (not list.hasOverflow()) {
+    return false;
+  }
+  realloc_verlet_list_cabana(list.counts.extent(0), m_verlet_longest_row);
+  return use_verlet_list;
 }
 
 /** @brief Check one value per 4 KiB page, cheap enough for every step. */
@@ -344,6 +375,7 @@ void CellStructure::set_index_map() {
   auto &unique_particles = m_unique_particles;
   unique_particles.clear();
   unique_particles.resize(count_local_particles());
+  m_num_local_particles_cached = unique_particles.size();
   std::unordered_set<int> registered_index{};
   using execution_space = Kokkos::DefaultHostExecutionSpace;
   int n_threads = execution_space().concurrency();
@@ -405,7 +437,6 @@ void CellStructure::set_index_map() {
   }
   registered_index.clear();
   m_cached_max_local_particle_id = max_id;
-  m_num_local_particles_cached = unique_particles.size();
 }
 
 CellStructure::CellStructure(BoxGeometry const &box)

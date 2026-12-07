@@ -279,16 +279,6 @@ update_cabana_state(CellStructure &cell_structure,
                 // inter cell loop
                 verlet_list.addNeighbor(i, j);
               });
-
-          if (verlet_list.hasOverflow()) {
-            cell_structure.use_verlet_list = false;
-            runtimeWarningMsg()
-                << "Verlet list overflow detected: neighbor count exceeded "
-                   "max_counts. Falling back to the link cell algorithm. "
-                   "Configured max is "
-                << Cabana::NeighborList<CellStructure::ListType>::maxNeighbor(
-                       verlet_list);
-          }
         },
         rebuild_vl);
 #ifdef ESPRESSO_CALIPER
@@ -398,7 +388,8 @@ void cabana_short_range(auto const &pair_bonds_kernel,
     if (integ_switch != INTEG_METHOD_STEEPEST_DESCENT and
         cell_structure.use_verlet_list) {
       auto const &verlet_list = cell_structure.get_verlet_list_cabana();
-      auto const n_particles = cell_structure.get_unique_particles().size();
+      // one row per local particle
+      auto const n_particles = verlet_list.counts.extent(0);
       if (verlet_pair_loop) {
         verlet_pair_loop(verlet_list, n_particles);
       } else if (Kokkos::num_threads() == 1) {
