@@ -173,6 +173,11 @@ void kokkos_contribute_and_zero_replicas(View &dest,
     Kokkos::Experimental::contribute(dest, scatter_view);
     return;
   }
+  if (replicas.data() == dest.data()) {
+    // the only replica is dest itself; contribute() skips it, too
+    assert(replicas.size() == dest.size());
+    return;
+  }
   static_assert(
       std::is_same_v<typename ScatterView::original_view_type::array_layout,
                      typename View::array_layout>);
