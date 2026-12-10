@@ -158,11 +158,11 @@ void CellStructure::rebuild_local_properties(double const pair_cutoff) {
 #endif
   assert(m_kokkos_handle);
   auto const num_part = get_unique_particles().size();
-  auto const num_local = get_num_local_particles_cached();
+  auto const num_local = get_num_local_particles();
   auto const &system = get_system();
   auto const row_capacity =
       verlet_row_capacity(pair_cutoff, num_local, system.local_geo->volume(),
-                          num_part, m_verlet_longest_row);
+                          num_part, m_previous_longest_verlet_row);
   if (m_local_force) { // local properties are reallocated
     if (get_local_force().extent(0) == num_part) {
       // Extents unchanged (always the case with a single MPI rank): zero the
@@ -191,7 +191,7 @@ void CellStructure::rebuild_local_properties(double const pair_cutoff) {
       m_dip_fld_replicas_dirty = false;
 #endif
     }
-    auto const required_index_size = get_cached_max_local_particle_id() + 1;
+    auto const required_index_size = get_max_unique_particle_id() + 1;
     if (get_id_to_index().extent(0) !=
         static_cast<std::size_t>(required_index_size)) {
       Kokkos::realloc(Kokkos::WithoutInitializing, get_id_to_index(),
@@ -218,7 +218,7 @@ void CellStructure::rebuild_local_properties(double const pair_cutoff) {
     m_id_to_index = std::make_unique<Kokkos::View<int *, memory_space>>(
         Kokkos::view_alloc(execution_space{}, Kokkos::WithoutInitializing,
                            "id_to_index"),
-        get_cached_max_local_particle_id() + 1);
+        get_max_unique_particle_id() + 1);
     kokkos_deep_copy(execution_space{}, get_id_to_index(), -1);
     // Create AoSoA_pack and initialize with resize
     m_aosoa = std::make_unique<AoSoA_pack>();
@@ -247,7 +247,7 @@ void CellStructure::realloc_verlet_list_cabana(std::size_t num_rows,
   } catch (std::runtime_error const &) {
     // Kokkos reports a failed allocation as std::runtime_error
     list.initializeData(num_rows, 0ul);
-    m_verlet_longest_row = 0ul;
+    m_previous_longest_verlet_row = 0ul;
     use_verlet_list = false;
     runtimeWarningMsg() << "Not enough memory for a Verlet list with "
                         << row_capacity
@@ -258,12 +258,13 @@ void CellStructure::realloc_verlet_list_cabana(std::size_t num_rows,
 
 bool CellStructure::grow_overflowed_verlet_list_cabana() {
   auto &list = *m_verlet_list_cabana;
-  m_verlet_longest_row =
+  m_previous_longest_verlet_row =
       static_cast<std::size_t>(std::max(0, list.get_max_counts()));
   if (not list.hasOverflow()) {
     return false;
   }
-  realloc_verlet_list_cabana(list.counts.extent(0), m_verlet_longest_row);
+  realloc_verlet_list_cabana(list.counts.extent(0),
+                             m_previous_longest_verlet_row);
   return use_verlet_list;
 }
 
@@ -375,7 +376,7 @@ void CellStructure::set_index_map() {
   auto &unique_particles = m_unique_particles;
   unique_particles.clear();
   unique_particles.resize(count_local_particles());
-  m_num_local_particles_cached = unique_particles.size();
+  m_num_local_particles = unique_particles.size();
   std::unordered_set<int> registered_index{};
   using execution_space = Kokkos::DefaultHostExecutionSpace;
   int n_threads = execution_space().concurrency();
@@ -436,7 +437,7 @@ void CellStructure::set_index_map() {
     max_id = std::max(p.id(), max_id);
   }
   registered_index.clear();
-  m_cached_max_local_particle_id = max_id;
+  m_max_unique_particle_id = max_id;
 }
 
 CellStructure::CellStructure(BoxGeometry const &box)

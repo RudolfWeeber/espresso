@@ -185,7 +185,7 @@ update_cabana_state(CellStructure &cell_structure,
   auto const rebuild = cell_structure.prepare_verlet_list_cabana(pair_cutoff);
   auto const &unique_particles = cell_structure.get_unique_particles();
   auto const n_part = unique_particles.size();
-  auto const max_id = cell_structure.get_cached_max_local_particle_id();
+  auto const max_id = cell_structure.get_max_unique_particle_id();
   auto &aosoa = cell_structure.get_aosoa();
 
   if (rebuild) {
@@ -414,7 +414,7 @@ void cabana_short_range(auto const &pair_bonds_kernel,
             link_cell_kokkos(
                 std::move(cells), box, verlet_criterion,
                 cell_structure.get_id_to_index(),
-                cell_structure.get_cached_max_local_particle_id(),
+                cell_structure.get_max_unique_particle_id(),
                 [&](const int i, const int j) {
                   // intra cell loop
                   nonbonded_kernel(i, j);
