@@ -205,12 +205,12 @@ private:
   /** @brief Verlet list skin. */
   double m_verlet_skin = 0.;
   double m_verlet_reuse = 0.;
-  int m_cached_max_local_particle_id = 0;
+  /** @brief Largest id of the local and ghost particles. */
+  int m_max_unique_particle_id = 0;
   /** @brief Number of local particles, without ghosts. */
-  std::size_t m_num_local_particles_cached = 0;
-  /** @brief Longest row of the last Cabana Verlet list fill. */
-  std::size_t m_verlet_longest_row = 0;
-  int m_max_id = 0;
+  std::size_t m_num_local_particles = 0;
+  /** @brief Longest row of the previous Cabana Verlet list fill. */
+  std::size_t m_previous_longest_verlet_row = 0;
   std::unique_ptr<Kokkos::View<int *, memory_space>> m_id_to_index;
   std::unique_ptr<ForceType> m_local_force;
   /**
@@ -568,12 +568,11 @@ public:
    * this node, or -1 if there are no particles on this node.
    */
   int get_max_local_particle_id() const;
-  int get_cached_max_local_particle_id() const {
-    return m_cached_max_local_particle_id;
-  }
-  std::size_t get_num_local_particles_cached() const {
-    return m_num_local_particles_cached;
-  }
+  /** @brief Largest id of the local and ghost particles, as of the last
+   *  @c set_index_map(). */
+  int get_max_unique_particle_id() const { return m_max_unique_particle_id; }
+  /** @brief Number of local particles, as of the last @c set_index_map(). */
+  std::size_t get_num_local_particles() const { return m_num_local_particles; }
   int get_local_pair_bond_numbers() const;
   int get_local_angle_bond_numbers() const;
   int get_local_dihedral_bond_numbers() const;
@@ -887,8 +886,6 @@ private:
   }
 
 public:
-  auto get_max_id() const { return m_max_id; }
-
   void set_kokkos_handle(std::shared_ptr<KokkosHandle> handle);
   void rebuild_local_properties(double pair_cutoff);
   void reset_local_properties();
