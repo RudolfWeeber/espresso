@@ -333,7 +333,7 @@ void CoulombP3MImpl<FloatType, Architecture, FFTConfig>::init_cpu_kernels() {
   if (not fft_backend) {
     fft_backend = std::make_shared<P3MFFTHeffte<FloatType, FFTConfig>>(
         ::comm_cart, p3m.params.mesh, p3m.local_mesh.ld_no_halo,
-        p3m.local_mesh.ur_no_halo, ::communicator.node_grid);
+        p3m.local_mesh.ur_no_halo, ::communicator.node_grid, 3u);
   }
   p3m.fft = std::move(fft_backend);
   auto const rs_array_size =
@@ -344,10 +344,15 @@ void CoulombP3MImpl<FloatType, Architecture, FFTConfig>::init_cpu_kernels() {
       static_cast<std::size_t>(Utils::product(p3m.fft->ks_local_size()));
   p3m.rs_charge_density.resize(rs_array_size);
   p3m.ks_charge_density.resize(fft_mesh_size);
+  p3m.rs_E_fields_no_halo_batched.resize(3ul * rs_array_size_no_halo);
+  p3m.ks_E_fields_batched.resize(3ul * fft_mesh_size);
   for (auto d : {0u, 1u, 2u}) {
-    p3m.ks_E_fields[d].resize(fft_mesh_size);
+    p3m.ks_E_fields[d] = {p3m.ks_E_fields_batched.data() + d * fft_mesh_size,
+                          fft_mesh_size};
     p3m.rs_E_fields[d].resize(rs_array_size);
-    p3m.rs_E_fields_no_halo[d].resize(rs_array_size_no_halo);
+    p3m.rs_E_fields_no_halo[d] = {p3m.rs_E_fields_no_halo_batched.data() +
+                                      d * rs_array_size_no_halo,
+                                  rs_array_size_no_halo};
   }
   p3m.calc_differential_operator();
 
@@ -385,8 +390,6 @@ template <int cao> struct AssignCharge {
   }
 
   void operator()(auto &p3m, auto &cell_structure) {
-    using CoulombP3MState = std::remove_reference_t<decltype(p3m)>;
-    using value_type = CoulombP3MState::value_type;
     using execution_space = Kokkos::DefaultHostExecutionSpace;
     auto const &aosoa = cell_structure.get_aosoa();
     auto const n_part = cell_structure.count_local_particles();
@@ -415,25 +418,24 @@ template <int cao> struct AssignCharge {
           p3m_scatter_line(p3m.local_mesh, weights, q, density);
         });
     Kokkos::fence();
-    using execution_space = Kokkos::DefaultHostExecutionSpace;
-    int num_threads = execution_space().concurrency();
-    kokkos_parallel_range_for<execution_space>(
-        "ReduceInterpolatedCharges", std::size_t{0}, p3m.local_mesh.size,
-        [&p3m, num_threads](std::size_t const i) {
-          value_type acc{};
-          for (int tid = 0; tid < num_threads; ++tid) {
-            acc += p3m.rs_charge_density_kokkos(tid, i);
-          }
-          p3m.rs_charge_density.at(i) += acc;
-        });
-    Kokkos::fence();
+    // reduce plane by plane and overwrite the previous rs_charge_density data
+    auto const plane = static_cast<std::size_t>(p3m.local_mesh.dim[1]) *
+                       static_cast<std::size_t>(p3m.local_mesh.dim[2]);
+    kokkos_reduce_and_zero_replicas<execution_space>(
+        std::span(p3m.rs_charge_density_kokkos.data(),
+                  p3m.rs_charge_density_kokkos.size()),
+        std::span(p3m.rs_charge_density.data(), p3m.local_mesh.size), plane,
+        true);
   }
 };
 } // namespace
 
 template <typename FloatType, Arch Architecture, class FFTConfig>
 void CoulombP3MImpl<FloatType, Architecture, FFTConfig>::charge_assign() {
-  prepare_fft_mesh(true);
+  // the weights of all particles and the full charge density are
+  // overwritten by the parallel charge assignment
+  p3m.inter_weights.reset_for_zfill(p3m.params.cao);
+  prepare_fft_mesh(false, false);
 
   Utils::integral_parameter<int, AssignCharge, p3m_min_cao, p3m_max_cao>(
       p3m.params.cao, p3m, *get_system().cell_structure);
@@ -453,73 +455,79 @@ void CoulombP3MImpl<FloatType, Architecture, FFTConfig>::assign_charge(
 
 namespace {
 template <int cao> struct AssignForces {
-  void operator()(auto &p3m, auto force_prefac,
-                  CellStructure &cell_structure) const {
+  /**
+   * @param p3m             P3M state.
+   * @param force_prefac    Force prefactor.
+   * @param cell_structure  Cell structure.
+   * @param no_halo_strides If set, read the electric field without halo
+   *                        (with these strides) instead of the field with
+   *                        halo: every stencil point is mapped to its
+   *                        periodic image in the global mesh. Only valid if
+   *                        the local mesh is the global mesh (single rank).
+   */
+  void operator()(auto &p3m, auto force_prefac, CellStructure &cell_structure,
+                  std::optional<Utils::Vector3i> const &no_halo_strides) const {
 
     assert(cao == p3m.inter_weights.cao());
     using execution_space = Kokkos::DefaultHostExecutionSpace;
 
-    using value_type =
-        typename std::remove_reference_t<decltype(p3m)>::value_type;
-    std::array<value_type const *, 3u> const fields = {
-        {p3m.rs_E_fields[0u].data(), p3m.rs_E_fields[1u].data(),
-         p3m.rs_E_fields[2u].data()}};
-
-    // Two gather forms, dispatched on the OpenMP thread count (the same
-    // branch idiom as kokkos_parallel_range_for): the SIMD z-line gather is
-    // measurably faster single-threaded (order-balanced A/B: -7.5% on the
-    // p3m benchmark at 1 rank, -3.8% at 4 MPI ranks at 100k particles) but
-    // measurably SLOWER when the loop is OpenMP-threaded (+4.4% on the
-    // 4-thread benchmark at 160k particles); multi-threaded execution keeps
-    // the original per-point interpolate form.
-    auto const kernel_simd = [&p3m, &fields](auto pref, auto &p_force,
-                                             std::size_t p_index) {
-      auto const weights = p3m.inter_weights.template load<cao>(p_index);
-
-      // SIMD-friendly gather: contiguous z-line dot products, vectorized.
-      std::array<double, 3u> force{};
-      p3m_gather_line(p3m.local_mesh, weights, 3u, fields.data(), force.data());
-
-      auto access = p_force.access();
-      access(p_index, 0) -= pref * force[0];
-      access(p_index, 1) -= pref * force[1];
-      access(p_index, 2) -= pref * force[2];
+    // gather: accumulates the field at the stencil of one particle into force
+    auto const assign = [&](auto const &gather) {
+      auto const n_part = cell_structure.count_local_particles();
+      auto const &aosoa = cell_structure.get_aosoa();
+      auto scatter_force = cell_structure.get_scatter_force();
+      kokkos_parallel_range_for<execution_space>(
+          "AssignForces", std::size_t{0u}, n_part, [&](std::size_t p_index) {
+            auto const pref = aosoa.pair_charge(p_index) * force_prefac;
+            if (not pref) {
+              return;
+            }
+            auto const weights = p3m.inter_weights.template load<cao>(p_index);
+            Utils::Vector3d force{};
+            gather(weights, force);
+            auto access = scatter_force.access();
+            access(p_index, 0) -= pref * force[0];
+            access(p_index, 1) -= pref * force[1];
+            access(p_index, 2) -= pref * force[2];
+          });
     };
-    auto const kernel_interpolate = [&p3m](auto pref, auto &p_force,
-                                           std::size_t p_index) {
-      auto const weights = p3m.inter_weights.template load<cao>(p_index);
-
-      Utils::Vector3d force{};
-      p3m_interpolate(p3m.local_mesh, weights,
-                      [&force, &p3m](int ind, double w) {
-                        force[0u] += w * double(p3m.rs_E_fields[0u][ind]);
-                        force[1u] += w * double(p3m.rs_E_fields[1u][ind]);
-                        force[2u] += w * double(p3m.rs_E_fields[2u][ind]);
-                      });
-
-      auto access = p_force.access();
-      access(p_index, 0) -= pref * force[0];
-      access(p_index, 1) -= pref * force[1];
-      access(p_index, 2) -= pref * force[2];
-    };
-    bool const use_simd_gather = Kokkos::num_threads() <= 1;
-    auto const kernel = [&](auto pref, auto &p_force, std::size_t p_index) {
-      if (use_simd_gather) {
-        kernel_simd(pref, p_force, p_index);
-      } else {
-        kernel_interpolate(pref, p_force, p_index);
-      }
+    // E: electric field components, ind: stencil point, w: its weight
+    auto const accumulate = [](auto const &E, Utils::Vector3d &force) {
+      return [&E, &force](int ind, double w) {
+        force[0u] += w * double(E[0u][ind]);
+        force[1u] += w * double(E[1u][ind]);
+        force[2u] += w * double(E[2u][ind]);
+      };
     };
 
-    auto const n_part = cell_structure.count_local_particles();
-    auto const &aosoa = cell_structure.get_aosoa();
-    auto scatter_force = cell_structure.get_scatter_force();
-    kokkos_parallel_range_for<execution_space>(
-        "AssignForces", std::size_t{0u}, n_part, [&](std::size_t p_index) {
-          if (auto const pref = aosoa.pair_charge(p_index) * force_prefac) {
-            kernel(pref, scatter_force, p_index);
-          }
-        });
+    if (no_halo_strides) {
+      assign([&](auto const &weights, Utils::Vector3d &force) {
+        p3m_interpolate_periodic(p3m.local_mesh, *no_halo_strides, weights,
+                                 accumulate(p3m.rs_E_fields_no_halo, force));
+      });
+    } else if (Kokkos::num_threads() <= 1) {
+      // Two gather forms on the field with halo, dispatched on the OpenMP
+      // thread count: the SIMD z-line gather is measurably faster
+      // single-threaded (order-balanced A/B: -7.5% on the p3m benchmark at 1
+      // rank, -3.8% at 4 MPI ranks at 100k particles) but measurably SLOWER
+      // when the loop is OpenMP-threaded (+4.4% on the 4-thread benchmark at
+      // 160k particles); multi-threaded execution keeps the per-point
+      // interpolate form.
+      using value_type =
+          typename std::remove_reference_t<decltype(p3m)>::value_type;
+      std::array<value_type const *, 3u> const fields = {
+          {p3m.rs_E_fields[0u].data(), p3m.rs_E_fields[1u].data(),
+           p3m.rs_E_fields[2u].data()}};
+      assign([&](auto const &weights, Utils::Vector3d &force) {
+        p3m_gather_line(p3m.local_mesh, weights, 3u, fields.data(),
+                        force.data());
+      });
+    } else {
+      assign([&](auto const &weights, Utils::Vector3d &force) {
+        p3m_interpolate(p3m.local_mesh, weights,
+                        accumulate(p3m.rs_E_fields, force));
+      });
+    }
   }
 };
 } // namespace
@@ -592,11 +600,14 @@ void CoulombP3MImpl<FloatType, Architecture,
   // back-transform the k-space electric field to real space
   auto const size = p3m.local_mesh.ur_no_halo - p3m.local_mesh.ld_no_halo;
   auto const rs_mesh_size_no_halo = Utils::product(size);
+  p3m.fft->backward_batch(3u, p3m.ks_E_fields_batched.data(),
+                          p3m.rs_E_fields_no_halo_batched.data());
+  if (p3m.halo_comm.is_self_exchange()) {
+    // the halo layers would only hold periodic images of the local mesh,
+    // which the force assignment reads from the field without halo
+    return;
+  }
   for (auto d : {0u, 1u, 2u}) {
-    auto k_space = p3m.ks_E_fields[d].data();
-    auto r_space = p3m.rs_E_fields_no_halo[d].data();
-    p3m.fft->backward(k_space, r_space);
-
     // add zeros around the E-field in real space to make room for ghost
     // layers, writing straight into the persistent halo-sized buffer (no
     // per-step allocation, only the halo shells are zeroed)
@@ -735,8 +746,18 @@ double CoulombP3MImpl<FloatType, Architecture, FFTConfig>::long_range_kernel(
     // assign particle forces
     auto const force_prefac = prefactor / volume;
     auto &particle_data = cell_structure;
+    std::optional<Utils::Vector3i> no_halo_strides = std::nullopt;
+    if (p3m.halo_comm.is_self_exchange()) {
+      auto const &mesh = p3m.local_mesh.dim_no_halo;
+      assert(mesh == p3m.params.mesh);
+      if constexpr (FFTConfig::r_space_order == Utils::MemoryOrder::ROW_MAJOR) {
+        no_halo_strides = Utils::Vector3i{{mesh[1] * mesh[2], mesh[2], 1}};
+      } else {
+        no_halo_strides = Utils::Vector3i{{1, mesh[0], mesh[0] * mesh[1]}};
+      }
+    }
     Utils::integral_parameter<int, AssignForces, p3m_min_cao, p3m_max_cao>(
-        p3m.params.cao, p3m, force_prefac, particle_data);
+        p3m.params.cao, p3m, force_prefac, particle_data, no_halo_strides);
 
     // add dipole forces
     // Eq. (3.19) @cite deserno00b
@@ -839,10 +860,9 @@ protected:
 
 public:
   CoulombTuningAlgorithm(System::System &system, auto &input_p3m,
-                         double prefactor, int timings,
-                         decltype(m_tune_limits) tune_limits)
-      : TuningAlgorithm(system, prefactor, timings), p3m{input_p3m},
-        m_tune_limits{std::move(tune_limits)} {}
+                         double prefactor, TuningParameters const &tuning)
+      : TuningAlgorithm(system, prefactor, tuning), p3m{input_p3m},
+        m_tune_limits{tuning.limits} {}
 
   void on_solver_change() const override { m_system.on_coulomb_change(); }
 
@@ -877,6 +897,7 @@ public:
       return std::nullopt;
     }
 #endif
+    assert(p3m.fft != nullptr);
     auto const [KX, KY, KZ] = get_memory_layout();
     auto valid_decomposition = false;
     // calculate box size in k-space
@@ -1028,13 +1049,11 @@ public:
           m_r_cut_iL_max = trial_params.r_cut_iL;
         }
 
-        if (trial_time < time_best) {
-          /* new optimum */
-          reset_n_trials();
+        auto const step = update_mesh_scan(trial_time, time_best);
+        if (step == MeshScanStep::new_optimum) {
           tuned_params = trial_params;
           time_best = tuned_params.time = trial_time;
-        } else if (trial_time > time_best + time_granularity or
-                   get_n_trials() > max_n_consecutive_trials) {
+        } else if (step == MeshScanStep::stop) {
           /* no hope of further optimisation */
           break;
         }
@@ -1068,7 +1087,7 @@ void CoulombP3MImpl<FloatType, Architecture, FFTConfig>::tune() {
     }
     try {
       CoulombTuningAlgorithm<FloatType, Architecture, FFTConfig> parameters(
-          system, p3m, prefactor, tuning.timings, tuning.limits);
+          system, p3m, prefactor, tuning);
       parameters.setup_logger(tuning.verbose);
       // parameter ranges
       parameters.determine_mesh_limits();
@@ -1171,7 +1190,7 @@ void CoulombP3MImpl<FloatType, Architecture,
   }
 }
 
-/* Initialize the CPU kernels.
+/* Initialize the GPU force kernel and the CPU energy kernel.
  * This operation is time-consuming and sets up data members
  * that are only relevant for ELC force corrections, since the
  * GPU implementation uses CPU kernels to compute energies.

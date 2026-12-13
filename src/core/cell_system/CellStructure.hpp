@@ -108,6 +108,10 @@ enum DataPart : unsigned {
 #ifdef ESPRESSO_DIPOLE_FIELD_TRACKING
   DATA_PART_DIPFLD = 512u, /**< Particle::dip_fld */
 #endif
+#ifdef ESPRESSO_BOND_CONSTRAINT
+  /** Particle::pos_last_time_step (pushed with position, needed by RATTLE) */
+  DATA_PART_POS_LAST = 1024u,
+#endif
 };
 } // namespace Cells
 
@@ -223,6 +227,8 @@ private:
   /** Monotonic counter bumped each time the Cabana Verlet list is rebuilt; lets
    *  the GPU short-range path copy the list to the device only on rebuild. */
   std::uint64_t m_verlet_list_cabana_generation = 0u;
+  /** Whether the last Cabana rebuild filled the Verlet list. */
+  bool m_verlet_list_cabana_filled = false;
   /** Interaction pairs as @ref ParticleStore ROW indices. Held across
    *  integration steps until the next Verlet rebuild. Cells do not own stable
    *  @c Particle addresses, so the pairs record the two particles' store rows;
@@ -247,6 +253,11 @@ private:
   int m_max_id = 0;
   std::unique_ptr<Kokkos::View<int *, memory_space>> m_id_to_index;
   std::unique_ptr<ForceType> m_local_force;
+  /**
+   * @brief Scatter view of @c m_local_force. Its replicas are all-zero
+   * outside of a force calculation: they are zero-filled on creation, and
+   * every reduction (@ref contribute_and_reset_force_replicas) zeroes them.
+   */
   std::optional<ScatterForce> m_scatter_force;
 #ifdef ESPRESSO_ROTATION
   std::unique_ptr<ForceType> m_local_torque;
@@ -1163,8 +1174,13 @@ public:
   void set_kokkos_handle(std::shared_ptr<KokkosHandle> handle);
   void rebuild_local_properties(double pair_cutoff);
   void reset_local_properties();
-  /** @brief Zero the local force view and its scatter replicas. */
+  /** @brief Zero the local force view. Its scatter replicas are zero. */
   void reset_local_force_buffers();
+  /**
+   * @brief Add the scatter replicas to the local force view and zero them.
+   * Every force calculation that scatters forces ends with this reduction.
+   */
+  void contribute_and_reset_force_replicas();
 
   auto &get_id_to_index() { return *m_id_to_index; }
   auto &get_local_force() { return *m_local_force; }
@@ -1298,6 +1314,18 @@ public:
                            int &dihedral_count, Particle const &p);
 
   /**
+   * @brief Request a rebuild if the Cabana Verlet list is empty.
+   * Call this before @ref prepare_verlet_list_cabana when the force
+   * calculation reads the list. The list stays empty after a rebuild that
+   * skipped filling it, e.g. during steepest descent.
+   */
+  void require_verlet_list_cabana() {
+    if (not m_verlet_list_cabana_filled) {
+      m_rebuild_verlet_list_cabana = true;
+    }
+  }
+
+  /**
    * @brief Reset local properties of the Verlet list.
    * @param cutoff    Pair interaction cutoff.
    * @return True if a rebuild is needed.
@@ -1323,6 +1351,8 @@ public:
              *m_verlet_list_cabana);
       ++m_verlet_list_cabana_generation;
     }
+    // The kernel disables the Verlet list on overflow.
+    m_verlet_list_cabana_filled = rebuild_verlet_list and use_verlet_list;
     m_rebuild_verlet_list_cabana = false;
   }
 

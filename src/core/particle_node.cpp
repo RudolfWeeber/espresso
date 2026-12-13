@@ -337,18 +337,16 @@ Utils::Vector3d get_particle_force(int p_id) {
 
 #ifdef ESPRESSO_ROTATION
 static void mpi_get_particle_torque_lab_local(int p_id) {
-  get_local_particle_property(p_id, [](Particle const &p) {
-    return convert_vector_body_to_space(p, Utils::Vector3d(p.torque()));
-  });
+  get_local_particle_property(
+      p_id, [](Particle const &p) { return Utils::Vector3d(p.torque()); });
 }
 
 REGISTER_CALLBACK(mpi_get_particle_torque_lab_local)
 
 Utils::Vector3d get_particle_torque_lab(int p_id) {
   Communication::mpiCallbacks().call(mpi_get_particle_torque_lab_local, p_id);
-  return get_local_particle_property(p_id, [](Particle const &p) {
-    return convert_vector_body_to_space(p, Utils::Vector3d(p.torque()));
-  });
+  return get_local_particle_property(
+      p_id, [](Particle const &p) { return Utils::Vector3d(p.torque()); });
 }
 #endif // ESPRESSO_ROTATION
 

@@ -202,15 +202,16 @@ inline void brownian_dynamics_rotator(BrownianThermostat const &brownian,
                                       double kT) {
   if (!p.can_rotate())
     return;
+  Utils::Vector3d const torque_lab = p.torque();
   // Convert the torque to the body frame and apply the axis fix (value overload
   // -- identical to convert_torque_to_body_frame_apply_fix(p) on a Particle).
   p.torque() = convert_torque_to_body_frame_apply_fix(
-      Utils::Quaternion<double>(p.quat()), Utils::Vector3d(p.torque()),
-      p.rotation());
+      Utils::Quaternion<double>(p.quat()), torque_lab, p.rotation());
   auto quat = p.quat();
   quat = bd_drag_rot(brownian.gamma_rotation, p, time_step);
   p.omega() = bd_drag_vel_rot(brownian.gamma_rotation, p);
   quat = bd_random_walk_rot(brownian, p, time_step, kT);
   p.omega() += bd_random_walk_vel_rot(brownian, p);
+  p.torque() = torque_lab;
 }
 #endif // ESPRESSO_ROTATION

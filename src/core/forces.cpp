@@ -150,7 +150,8 @@ static void reinit_dip_fld(CellStructure const &cell_structure) {
 #endif
 
 static BondsKernelData
-create_kokkos_bonds_kernel_data(System::System const &system) {
+create_kokkos_bonds_kernel_data(System::System const &system,
+                                [[maybe_unused]] bool compute_virial) {
   auto scatter_force = system.cell_structure->get_scatter_force();
 #ifdef ESPRESSO_NPT
   auto scatter_virial = system.cell_structure->get_scatter_virial();
@@ -162,6 +163,7 @@ create_kokkos_bonds_kernel_data(System::System const &system) {
                                 scatter_force,
 #ifdef ESPRESSO_NPT
                                 scatter_virial,
+                                compute_virial,
 #endif
                                 aosoa,
                                 !system.bond_breakage->breakage_specs.empty()};
@@ -336,8 +338,7 @@ static void reduce_cabana_forces_and_torques(System::System const &system,
 
   auto const &unique_particles = system.cell_structure->get_unique_particles();
   auto &local_force = system.cell_structure->get_local_force();
-  auto scatter_force = system.cell_structure->get_scatter_force();
-  Kokkos::Experimental::contribute(local_force, scatter_force);
+  system.cell_structure->contribute_and_reset_force_replicas();
 #ifdef ESPRESSO_ROTATION
   // when no kernel scattered into the torque buffers this pass, they are
   // all-zero and both the reduction over replicas and the per-particle
@@ -383,6 +384,7 @@ static void reduce_cabana_forces_and_torques(System::System const &system,
                          force[2] += local_force(i, 2);
                          unique_particles.at(i)->force() += force;
 #ifdef ESPRESSO_ROTATION
+                         // NOLINTNEXTLINE(clang-analyzer-security.ArrayBound)
                          if (reduce_torque) {
                            Utils::Vector3d torque{};
                            torque[0] += local_torque(i, 0);
@@ -507,7 +509,8 @@ void System::System::calculate_forces() {
   ESPRESSO_CALI_MARK_BEGIN("cabana_short_range");
 #endif
   auto &bs = cell_structure->bond_state();
-  auto bonds_kernel_data = create_kokkos_bonds_kernel_data(*this);
+  auto bonds_kernel_data =
+      create_kokkos_bonds_kernel_data(*this, virial != nullptr);
   auto pair_bonds_kernel = PairBondsKernel{
       bonds_kernel_data, bs.pair_list, bs.pair_ids, get_ptr(coulomb_kernel)};
   auto angle_bonds_kernel =
@@ -606,7 +609,8 @@ void System::System::calculate_forces() {
                           cell_structure->get_local_angle_bond_numbers() > 0 or
                           cell_structure->get_local_dihedral_bond_numbers() > 0;
   if (generic_pair_path or
-      (bonded_ias->maximal_cutoff() >= 0. and have_bonds)) {
+      (virial != nullptr and bonded_ias->maximal_cutoff() >= 0. and
+       have_bonds)) {
     cell_structure->mark_virial_replicas_dirty();
   }
 #endif // ESPRESSO_NPT

@@ -133,6 +133,10 @@ struct CellStructure::AoSoA_pack {
           Kokkos::view_alloc(Kokkos::WithoutInitializing, "pair_dipm"),
           num_particles);
       flags = FlagsViewType("flags", num_particles);
+    } else if (flags.extent(0) == num_particles) {
+      // Same extent: keep the views. Kokkos::realloc() would zero-fill the
+      // flags, but the caller zeroes them anyway.
+      return;
     } else {
       // Reallocation
       Kokkos::realloc(Kokkos::WithoutInitializing, type, num_particles);

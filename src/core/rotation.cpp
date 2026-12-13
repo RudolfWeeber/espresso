@@ -240,12 +240,4 @@ void convert_torque_propagate_omega(Particle &p, double time_step) {
   p.omega() = omega;
 }
 
-void convert_initial_torques(const ParticleRange &particles) {
-  for (auto &p : particles) {
-    if (!p.can_rotate())
-      continue;
-    convert_torque_to_body_frame_apply_fix(p);
-  }
-}
-
 #endif // ESPRESSO_ROTATION

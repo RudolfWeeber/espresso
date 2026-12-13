@@ -78,9 +78,6 @@ void propagate_omega_quat_particle(Particle &p, double time_step);
 /** View-form wrapper over @ref convert_torque_propagate_omega_values. */
 void convert_torque_propagate_omega(Particle &p, double time_step);
 
-/** Convert torques to the body-fixed frame before the integration loop. */
-void convert_initial_torques(const ParticleRange &particles);
-
 // Frame conversion routines
 inline Utils::Vector3d
 convert_vector_body_to_space(const Particle &p, const Utils::Vector3d &vec) {
@@ -198,7 +195,7 @@ inline void local_rotate_particle(Particle &p,
                                   const double phi) {
   if (std::abs(phi) > std::numeric_limits<double>::epsilon()) {
     // Convert rotation axis to body-fixed frame
-    Utils::Vector3d axis = convert_vector_space_to_body(p, axis_space_frame);
+    auto const axis = convert_vector_space_to_body(p.quat(), axis_space_frame);
     p.quat() = local_rotate_particle_body(p, axis, phi);
   }
 }
@@ -254,8 +251,12 @@ inline void velocity_verlet_rotator_1_kernel(QuatView const &quat_view,
 #else
   Utils::Vector3d const rinertia{1., 1., 1.};
 #endif
-  Utils::Vector3d const torque{torque_view(row, 0), torque_view(row, 1),
-                               torque_view(row, 2)};
+  // The torque column holds the lab-frame torque at time t: express it in the
+  // body frame of q(t) for the half kick and the quaternion update.
+  Utils::Vector3d const torque_lab{torque_view(row, 0), torque_view(row, 1),
+                                   torque_view(row, 2)};
+  auto const torque =
+      convert_torque_to_body_frame_apply_fix(quat, torque_lab, rotation);
 
   // The masked omega must be written back to the column BEFORE the quaternion
   // update. propagate_omega_quat_values masks the local omega first, so
@@ -292,13 +293,10 @@ inline void velocity_verlet_rotator_2_kernel(QuatView const &quat_view,
     quat[j] = quat_view(row, j);
   Utils::Vector3d const torque_space{torque_view(row, 0), torque_view(row, 1),
                                      torque_view(row, 2)};
-  // Convert the torque to the body frame and apply the axis fix, writing it
-  // back (matches convert_torque_to_body_frame_apply_fix(p) at the top of the
-  // pre-8a convert_torque_propagate_omega).
+  // Half kick with the torque at t+dt in the body frame of q(t+dt). The torque
+  // column keeps the lab-frame torque for the next rotator_1 call.
   auto const torque =
       convert_torque_to_body_frame_apply_fix(quat, torque_space, rotation);
-  for (unsigned int j = 0u; j < 3u; ++j)
-    torque_view(row, j) = torque[j];
 
   Utils::Vector3d omega{omega_view(row, 0), omega_view(row, 1),
                         omega_view(row, 2)};

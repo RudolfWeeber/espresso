@@ -161,8 +161,10 @@ serialize_and_reduce(Archive &ar, Particle &p, unsigned int data_parts,
       archive_vector([](auto &&q) -> decltype(auto) { return q.image_box(); });
     }
 #ifdef ESPRESSO_BOND_CONSTRAINT
-    archive_vector(
-        [](auto &&q) -> decltype(auto) { return q.pos_last_time_step(); });
+    if (data_parts & GHOSTTRANS_POS_LAST) {
+      archive_vector(
+          [](auto &&q) -> decltype(auto) { return q.pos_last_time_step(); });
+    }
 #endif
   }
   // Wire-symmetry: pack and unpack use the same data_parts per exchange,
@@ -226,6 +228,12 @@ serialize_and_reduce(Archive &ar, Particle &p, unsigned int data_parts,
 }
 
 std::size_t calc_transmit_size(BoxGeometry const &, unsigned data_parts) {
+#ifdef ESPRESSO_BOND_CONSTRAINT
+  // POS_LAST is serialized inside the POSITION block
+  assert(not(data_parts & GHOSTTRANS_POS_LAST) or
+         (data_parts & GHOSTTRANS_POSITION));
+#endif
+  assert((data_parts & ~GHOSTTRANS_ALL) == 0u);
   /* Compositional, compile-time-constant size of the wire layout, matching the
    * field order and ifdef structure of serialize_and_reduce exactly. Each
    * `ar & <field>` packs sizeof(field) tightly (the MemcpyArchive uses memcpy
@@ -283,7 +291,9 @@ std::size_t calc_transmit_size(BoxGeometry const &, unsigned data_parts) {
     size += sizeof(Utils::Vector3d); // pos
     size += sizeof(Utils::Vector3i); // image_box
 #ifdef ESPRESSO_BOND_CONSTRAINT
-    size += sizeof(Utils::Vector3d); // pos_last_time_step
+    if (data_parts & GHOSTTRANS_POS_LAST) {
+      size += sizeof(Utils::Vector3d); // pos_last_time_step
+    }
 #endif
   }
 #ifdef ESPRESSO_ROTATION
@@ -349,28 +359,35 @@ void pack_cells(CommBuf &buf, std::span<Cell *const> cells,
 
   auto archiver = Utils::MemcpyOArchive{buf.make_span()};
 
-  /* Construct archive that pushes back to the bond buffer */
-  namespace io = boost::iostreams;
-  io::stream<io::back_insert_device<std::vector<char>>> os{
-      io::back_inserter(buf.bonds())};
-  boost::archive::binary_oarchive bond_archiver{os};
-
-  /* put in data */
-  for (auto *cell : cells) {
-    if (data_parts & GHOSTTRANS_PARTNUM) {
+  if (data_parts & GHOSTTRANS_PARTNUM) {
+    for (auto *cell : cells) {
       // Total count (committed rows + staged): a source cell resized earlier in
       // this pass as a ghost destination has its ghosts staged, not yet
       // committed. The receiver resizes to this pending count.
       assert(cell->size() <= std::numeric_limits<unsigned int>::max());
       auto np = static_cast<unsigned int>(cell->size());
       archiver << np;
-    } else {
+    }
+  } else if (not(data_parts & GHOSTTRANS_BONDS)) {
+    for (auto *cell : cells) {
       for (auto &p : cell->particles()) {
         serialize_and_reduce(archiver, p, data_parts, ReductionPolicy::MOVE,
                              SerializationDirection::SAVE, box_geo, &shift);
-        if (data_parts & GHOSTTRANS_BONDS) {
-          bond_archiver << p.bonds();
-        }
+      }
+    }
+  } else {
+    /* Construct archive that pushes back to the bond buffer; only done
+     * when bonds are communicated, since the boost archive construction
+     * costs more than packing the particles of a typical message */
+    namespace io = boost::iostreams;
+    io::stream<io::back_insert_device<std::vector<char>>> os{
+        io::back_inserter(buf.bonds())};
+    boost::archive::binary_oarchive bond_archiver{os};
+    for (auto *cell : cells) {
+      for (auto &p : cell->particles()) {
+        serialize_and_reduce(archiver, p, data_parts, ReductionPolicy::MOVE,
+                             SerializationDirection::SAVE, box_geo, &shift);
+        bond_archiver << p.bonds();
       }
     }
   }
