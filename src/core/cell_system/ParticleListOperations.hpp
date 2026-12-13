@@ -48,8 +48,6 @@
  * (@ref ParticleStore::seed_default_row). Callers that need to move a live row
  * (local mis-cell move, migration receive) first copy it into a source store
  * (@ref CellStructure::stage_row) and then stage a reference to that row here.
- *
- * maintainer/CI/check_cell_storage_mutations.sh enforces this rule.
  */
 namespace CellParticleStorage {
 
