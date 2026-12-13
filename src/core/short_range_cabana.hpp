@@ -471,22 +471,6 @@ refresh_pack_dipm(CellStructure &cell_structure) {
 using ShortRangeVerletPairLoop =
     std::function<void(CellStructure::ListType const &, std::size_t)>;
 
-#ifdef ESPRESSO_CUDA
-namespace System {
-class System;
-} // namespace System
-
-// Opt-in DEVICE (GPU) short-range pair-force path. Defined in
-// forces_lj_device.cu (compiled by the CUDA compiler) so the heavy
-// Kokkos/Cabana/System headers it needs never reach forces.cpp. Lennard-Jones
-// is the first potential implemented; see forces_lj_device.cu for the gate.
-bool gpu_core_enabled();
-ShortRangeVerletPairLoop
-create_device_short_range_pair_loop(System::System &system, bool has_coulomb,
-                                    bool has_dipoles, bool has_elc,
-                                    bool has_dpd, bool has_npt_virial);
-#endif // ESPRESSO_CUDA
-
 // @p make_verlet_criterion is a nullary factory: constructing the criterion
 // fills an O(n_types^2) cutoff table, so it is only invoked on the link-cell
 // fallback path, which is the only consumer here.
