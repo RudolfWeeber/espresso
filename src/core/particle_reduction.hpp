@@ -94,11 +94,7 @@ ResultType reduce_over_local_particles(
   if (cells.size() > 1) { // parallel loop over cells
     auto reducer = Reduction::make_kokkos_reducer<ResultType>(
         [&cells, add_partial](std::size_t const c_index, ResultType &res) {
-          // One reused view per cell (per thread), REBOUND per row via
-          // attach_to_store instead of materialising a Particle per cell
-          // through the row-range iterator. The cell's committed rows are the
-          // contiguous range [offset, offset+count); this runs on a clean
-          // store, so index it directly.
+          // One view per cell, rebound per row. Requires a clean store.
           auto *cell = cells[c_index];
           auto const offset = cell->offset();
           auto const n_part = cell->count();
@@ -117,9 +113,7 @@ ResultType reduce_over_local_particles(
         reducer, result);
     return result;
   }
-  // single cell case: parallel over particles, each index building its OWN
-  // view (a shared cached-view iterator would not be thread-safe). The
-  // committed rows are the contiguous range [offset, offset+count).
+  // single cell case: each index gets its own view for thread safety
   auto const offset = cells.front()->offset();
   auto const n_part = cells.front()->count();
   auto &store = cells.front()->store();

@@ -126,13 +126,11 @@ BOOST_AUTO_TEST_CASE(erase_) {
 }
 
 namespace {
-/** @brief Count of self-move-assignments (an object moved onto itself) seen by
- *  @ref SelfMoveWitness. Global so it survives the moved-from element's
- *  destruction; reset before each scenario. */
+/** @brief Count of self-move-assignments seen by @c SelfMoveWitness. Reset
+ *  before each scenario. */
 int self_move_count = 0;
 
-/** @brief Element type whose move-assignment detects a self-move. Used to prove
- *  Bag::erase never self-move-assigns (Bag.hpp erase guard). */
+/** @brief Element type whose move-assignment detects a self-move. */
 struct SelfMoveWitness {
   int value = 0;
   SelfMoveWitness() = default;
@@ -152,9 +150,9 @@ struct SelfMoveWitness {
 } // namespace
 
 BOOST_AUTO_TEST_CASE(erase_no_self_move_) {
-  /* Erasing the last element must NOT self-move-assign (Bag.hpp guard). */
+  /* Erasing the last element does not self-move-assign. */
   {
-    /* Single-element bag: begin() == back(), the aliasing edge case. */
+    /* Single-element bag: begin() == back(). */
     self_move_count = 0;
     auto bag = Utils::Bag<SelfMoveWitness>();
     bag.insert(SelfMoveWitness{7});
@@ -164,7 +162,7 @@ BOOST_AUTO_TEST_CASE(erase_no_self_move_) {
     BOOST_CHECK_EQUAL(self_move_count, 0);
   }
   {
-    /* Multi-element bag, erasing the last element (it == &back()). */
+    /* Multi-element bag, erasing the last element. */
     self_move_count = 0;
     auto bag = Utils::Bag<SelfMoveWitness>();
     bag.insert(SelfMoveWitness{1});
@@ -175,7 +173,7 @@ BOOST_AUTO_TEST_CASE(erase_no_self_move_) {
     BOOST_CHECK_EQUAL(bag.begin()->value, 1);
   }
   {
-    /* Erasing a NON-last element still relocates the last element in. */
+    /* Erasing a non-last element relocates the last element in. */
     self_move_count = 0;
     auto bag = Utils::Bag<SelfMoveWitness>();
     bag.insert(SelfMoveWitness{1});

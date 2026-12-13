@@ -393,27 +393,19 @@ template <int cao> struct AssignCharge {
     using execution_space = Kokkos::DefaultHostExecutionSpace;
     auto const &aosoa = cell_structure.get_aosoa();
     auto const n_part = cell_structure.count_local_particles();
-    // Debug-only: assert the pack-owned pair_charge column was refreshed from
-    // the store q column this step before reading it pack-indexed below.
     aosoa.assert_pair_charge_fresh(n_part);
     p3m.inter_weights.zfill(n_part); // allocate buffer for parallel write
     kokkos_parallel_range_for<execution_space>(
         "InterpolateCharges", std::size_t{0u}, n_part, [&](auto p_index) {
           auto constexpr memory_order = Utils::MemoryOrder::ROW_MAJOR;
           auto const tid = omp_get_thread_num();
-          // Position lives in the ParticleStore column; translate the pack
-          // index to a store row (identity on the local prefix).
           auto const pos =
               aosoa.get_vector_at(aosoa.position, aosoa.row(p_index));
-          // Read the pack-owned contiguous charge column pack-indexed
-          // (refreshed this step; coulomb solver active).
           auto const q = aosoa.pair_charge(p_index);
           auto const weights =
               p3m_calculate_interpolation_weights<cao, memory_order>(
                   pos.as_span(), p3m.params.ai, p3m.local_mesh);
           p3m.inter_weights.store_at(p_index, weights);
-          // SIMD-friendly scatter: contiguous z-line stores, vectorized,
-          // bitwise-identical per-cell arithmetic to p3m_interpolate.
           auto *const density = &p3m.rs_charge_density_kokkos(tid, 0);
           p3m_scatter_line(p3m.local_mesh, weights, q, density);
         });
@@ -506,13 +498,8 @@ template <int cao> struct AssignForces {
                                  accumulate(p3m.rs_E_fields_no_halo, force));
       });
     } else if (Kokkos::num_threads() <= 1) {
-      // Two gather forms on the field with halo, dispatched on the OpenMP
-      // thread count: the SIMD z-line gather is measurably faster
-      // single-threaded (order-balanced A/B: -7.5% on the p3m benchmark at 1
-      // rank, -3.8% at 4 MPI ranks at 100k particles) but measurably SLOWER
-      // when the loop is OpenMP-threaded (+4.4% on the 4-thread benchmark at
-      // 160k particles); multi-threaded execution keeps the per-point
-      // interpolate form.
+      // The SIMD z-line gather is faster single-threaded but slower when
+      // OpenMP-threaded, so threaded runs keep the per-point form.
       using value_type =
           typename std::remove_reference_t<decltype(p3m)>::value_type;
       std::array<value_type const *, 3u> const fields = {

@@ -20,13 +20,6 @@
  */
 /** \file
  *  Reusable particle packing/unpacking for ghost communications.
- *
- *  A cell's particles are @ref Particle views over a contiguous range of
- *  @ref ParticleStore rows, so the loops below iterate @ref Cell::particles
- *  and read/write the store columns through the view accessors. Ghost-ness is
- *  structural (a row's position in the store), so the PARTNUM bootstrap resizes
- *  a ghost cell through @ref CellParticleStorage::resize_ghost_storage instead
- *  of flagging individual particles.
  */
 
 #include "particle_packing.hpp"
@@ -77,12 +70,6 @@ enum class SerializationDirection { SAVE, LOAD };
  * The reduction can take place during the save stage, e.g. to apply
  * a ghost shift to the particle position, or during the load stage,
  * e.g. to transfer momentum between particles in two local cells.
- *
- * Every field goes through the @ref Particle view accessors, which read and
- * write the @ref ParticleStore columns of the view's row. The scalar accessors
- * return references and can be archived directly; the vector accessors return
- * proxies, so those fields are materialized into a local value first and
- * written back explicitly on load. The wire layout is identical either way.
  */
 template <class Archive>
 static void
@@ -92,10 +79,7 @@ serialize_and_reduce(Archive &ar, Particle &p, unsigned int data_parts,
                      Utils::Vector3d const *ghost_shift) {
   auto const loading = direction == SerializationDirection::LOAD;
 
-  /** Archive a field that the accessor exposes as a proxy rather than a
-   *  reference: materialize on save, write back on load. The value type comes
-   *  from the CONST accessor overload (which returns by value); the non-const
-   *  overload hands back the writable column proxy. */
+  /** Archive a field whose accessor returns a proxy, via a local value. */
   auto archive_vector = [&ar, &p, loading](auto &&accessor) {
     using value_type =
         std::remove_cvref_t<decltype(accessor(std::as_const(p)))>;
@@ -234,18 +218,9 @@ std::size_t calc_transmit_size(BoxGeometry const &, unsigned data_parts) {
          (data_parts & GHOSTTRANS_POSITION));
 #endif
   assert((data_parts & ~GHOSTTRANS_ALL) == 0u);
-  /* Compositional, compile-time-constant size of the wire layout, matching the
-   * field order and ifdef structure of serialize_and_reduce exactly. Each
-   * `ar & <field>` packs sizeof(field) tightly (the MemcpyArchive uses memcpy
-   * for trivially/bitwise-serializable types, with no alignment padding between
-   * fields), so summing sizeof(T) reproduces the packed size byte for byte. The
-   * cold PODs are bitwise-serializable and are packed whole, INCLUDING internal
-   * struct padding (e.g. VirtualSitesRelativeParameters is 80 B: int + 4 B pad
-   * + double + 2 quaternions, NOT 76).
-   *
-   * A live @ref Particle cannot serve as a sizing dummy here the way it does
-   * for the AoS layout: a default-constructed view is not attached to a store,
-   * so every accessor would assert. */
+  /* Must match the fields and ifdefs of serialize_and_reduce exactly.
+   * The archive packs each field as sizeof(field) without padding between
+   * fields. */
   std::size_t size = 0ul;
   if (data_parts & GHOSTTRANS_PROPRTS) {
     size += 4ul * sizeof(int); // id, mol_id, type, propagation
@@ -325,8 +300,7 @@ std::size_t calc_transmit_size(BoxGeometry const &, unsigned data_parts) {
     size += sizeof(Utils::Vector3d); // dip_fld
   }
 #endif
-  /* GHOSTTRANS_BONDS contributes nothing here: the bond payload travels in the
-   * dedicated ragged bond buffer (CommBuf::bondbuf), sized at pack time. */
+  /* Bonds travel in CommBuf::bondbuf, sized at pack time. */
   return size;
 }
 
@@ -336,11 +310,7 @@ std::size_t calc_transmit_size(std::span<Cell *const> cells,
   if (data_parts & GHOSTTRANS_PARTNUM)
     return sizeof(unsigned int) * cells.size();
 
-  // Count the rows the pack/unpack loops actually visit: @ref Cell::particles
-  // hands out views over the COMMITTED rows only (skipping pending-removed
-  // ones), whereas @ref Cell::size also counts staged, not-yet-committed
-  // particles -- which is what the PARTNUM bootstrap above must report, but
-  // would oversize the data buffer here.
+  // Committed rows only, which is what the pack/unpack loops visit.
   auto const n_part =
       std::accumulate(cells.begin(), cells.end(), std::size_t{0},
                       [](std::size_t sum, auto const *cell) {
@@ -361,9 +331,7 @@ void pack_cells(CommBuf &buf, std::span<Cell *const> cells,
 
   if (data_parts & GHOSTTRANS_PARTNUM) {
     for (auto *cell : cells) {
-      // Total count (committed rows + staged): a source cell resized earlier in
-      // this pass as a ghost destination has its ghosts staged, not yet
-      // committed. The receiver resizes to this pending count.
+      // Include staged rows: ghosts resized earlier in this pass are staged.
       assert(cell->size() <= std::numeric_limits<unsigned int>::max());
       auto np = static_cast<unsigned int>(cell->size());
       archiver << np;
@@ -404,8 +372,6 @@ void unpack_cells(CommBuf &buf, std::span<Cell *const> cells,
     for (auto *cell : cells) {
       unsigned int np;
       archiver >> np;
-      // Ghost-ness is structural (the row's position in the store), so the
-      // resize both sizes the cell and makes its rows ghost rows.
       CellParticleStorage::resize_ghost_storage(*cell, np);
     }
   } else {

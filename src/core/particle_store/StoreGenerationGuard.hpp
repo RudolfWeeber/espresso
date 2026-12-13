@@ -24,33 +24,15 @@
 #include <cstdint>
 
 /**
- * @brief Reusable debug guard for row-based caches held across steps.
+ * @brief Debug guard for caches of @ref ParticleStore row indices.
  *
- * Any structure that records @ref ParticleStore ROW indices (rather than
- * @c Particle* pointers) and reuses them across integration steps -- the Verlet
- * list (@c CellStructure::m_verlet_list) and the collision-detection /
- * bond-handler held references -- must stamp the store
- * @ref ParticleStore::generation() when it records the rows and re-check it
- * before resolving them back to views. A rebuild renumbers (or drops) rows and
- * bumps the generation; a cache tagged with an older generation is STALE and a
- * resolved row would alias the wrong particle. The identity gate is blind to
- * this class of bug (positions may coincidentally match after a permuting
- * sort), so the check lives here as a debug canary.
- *
- * Two overloads are provided so a caller can stamp either the raw generation
- * counter alone (when a single store is implied by context) or additionally the
- * store identity (address) -- the latter guards against a fresh store object
- * reusing the same address with a coincidentally-equal generation counter, the
- * same failure mode the columnar ghost cache used to guard against before the
- * ghost layer moved to @ref GhostComm::HaloPlan.
- *
- * The check compiles to nothing in release builds (@c NDEBUG); it is a debug /
- * @c ESPRESSO_ADDITIONAL_CHECKS-time invariant, never a production branch.
+ * Caches that keep row indices across steps (e.g. the Verlet list) record
+ * @ref ParticleStore::generation() and check it before resolving rows:
+ * a rebuild renumbers rows and bumps the generation. No-op with @c NDEBUG.
  */
 namespace ParticleStoreGuard {
 
-/** @brief Assert that @p recorded_generation still matches @p store's current
- *  @ref ParticleStore::generation(). No-op in release builds. */
+/** @brief Assert that @p recorded_generation matches @p store. */
 inline void assert_generation(ParticleStore const &store,
                               std::uint64_t const recorded_generation) {
   assert(recorded_generation == store.generation() and
@@ -61,8 +43,7 @@ inline void assert_generation(ParticleStore const &store,
   static_cast<void>(recorded_generation);
 }
 
-/** @brief Assert that both the recorded generation AND the recorded store
- *  identity (address) still match @p store. No-op in release builds. */
+/** @brief Assert that the recorded generation and store address match. */
 inline void assert_generation(ParticleStore const &store,
                               std::uint64_t const recorded_generation,
                               void const *const recorded_store) {

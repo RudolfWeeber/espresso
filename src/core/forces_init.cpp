@@ -20,9 +20,9 @@
  */
 
 // Force initialization and Langevin thermostat live in their own translation
-// unit. The [[gnu::flatten]] init tree is expensive for gcc to inline; keeping
-// it out of forces.cpp leaves the whole-TU inline-growth budget of forces.cpp
-// for the hot pair kernel (forces_cabana.hpp) and the Verlet-list build.
+// unit. Keeping the init tree out of forces.cpp leaves the whole-TU
+// inline-growth budget of forces.cpp for the hot pair kernel
+// (forces_cabana.hpp) and the Verlet-list build.
 
 #include "forces_init.hpp"
 
@@ -70,11 +70,8 @@ static ParticleForce external_force(Particle const &p) {
 }
 
 /** Combined force initialization and Langevin noise application */
-// [[gnu::flatten]]: the per-particle lambda below exceeds gcc's bottom-up
-// inlining budget, which turns trivial helpers (Utils::hadamard_product,
-// Utils::Vector constructors) into per-particle PLT calls inside the Langevin
-// friction path. Flattening forces the whole call tree inline; same
-// arithmetic, bitwise-identical trajectories.
+// [[gnu::flatten]]: otherwise gcc leaves trivial helpers out of line in the
+// per-particle Langevin path.
 [[gnu::flatten]] void init_forces_and_thermostat(System::System const &system) {
 #ifdef ESPRESSO_CALIPER
   ESPRESSO_CALI_MARK_FUNCTION;
@@ -92,11 +89,7 @@ static ParticleForce external_force(Particle const &p) {
       (propagation.used_propagations &
        (PropagationMode::TRANS_LANGEVIN | PropagationMode::ROT_LANGEVIN));
 
-  // Hoist the Langevin column-view handles ONCE outside the parallel_for. The
-  // Langevin friction is a column kernel (velocity / omega / id (+ gamma,
-  // quaternion) read by row); external-force init and the body->space torque
-  // rotation stay on the view path (external_force reads the engine sidecar;
-  // the rotation needs the quaternion).
+  // Hoist the column views used by the Langevin friction.
   auto &store = cell_structure.particle_store();
   auto vel_view = store.velocity_view();
   auto id_view = store.id_view();
@@ -129,8 +122,6 @@ static ParticleForce external_force(Particle const &p) {
     // Apply Langevin noise if thermostat is active
     if (langevin_active) {
       auto const &langevin = *thermostat.langevin;
-      // Read the propagation bitfield once per particle (each
-      // should_propagate_with call would otherwise re-read the store column).
       int const prop = p.propagation();
       if (propagation.should_propagate_with(prop,
                                             PropagationMode::TRANS_LANGEVIN))

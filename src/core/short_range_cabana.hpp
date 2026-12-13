@@ -46,23 +46,10 @@
 ESPRESSO_ATTR_ALWAYS_INLINE inline void
 commit_particle(Particle const &p, auto const index,
                 CellStructure::AoSoA_pack &aosoa, bool const rebuild) {
-  // position/image/director/velocity/id/mass alias the authoritative
-  // ParticleStore columns and are read by *store row* via row(i); they are
-  // never copied here.
-  // charge/dipm are refreshed per step (when a solver is active) in
-  // refresh_pack_charges / refresh_pack_dipm, not here.
-  // `type` is PACK-OWNED and written here on rebuild (read pack-indexed by the
-  // hot pair kernels). The ParticleStore type column stays authoritative; a
-  // mid-run type change forces a rebuild (System::on_particle_change ->
-  // set_resort_particles), so this cache is refreshed before it is next read.
-  // The has-exclusion flag (like `type`) is written ONLY on rebuild. Exclusions
-  // cannot change between rebuilds: every add/delete goes through
-  // on_particle_change -> set_resort_particles(RESORT_LOCAL), which forces the
-  // next update_cabana_state onto the full-commit branch. The pack-owned
-  // `flags` column persists across partial-update steps (per-step force reset
-  // does not touch it; clear_local_properties zeroes it but also forces a
-  // resort/rebuild). Reading the exclusions sidecar per particle per step was
-  // pure waste -- keeping it out of the partial-update hot loop matters.
+  // Other fields alias the ParticleStore columns; charge/dipm are refreshed
+  // in refresh_pack_charges / refresh_pack_dipm.
+  // Only commit on rebuild: type, exclusion flags. Changing either forces
+  // a resort via on_particle_change, hence a rebuild.
   if (rebuild) {
     aosoa.type(index) = p.type();
 #ifdef ESPRESSO_EXCLUSIONS
@@ -71,7 +58,7 @@ commit_particle(Particle const &p, auto const index,
     // Record the any-exclusion aggregate on the host. This is intentionally NOT
     // done inside the device-qualified set_has_exclusion: this commit sweep
     // runs on the host execution space, and the aggregate is a host
-    // std::atomic. It is cleared before the sweep in update_cabana_state.
+    // std::atomic.
     if (has_exclusion) {
       aosoa.mark_any_exclusion();
     }
@@ -92,16 +79,9 @@ link_cell_kokkos(std::span<Cell *const> cells, BoxGeometry const &box_geo,
   // but ghost particles from other ranks may have larger particle ids;
   // -1 is used as a sentinel value for particle ids from other threads
 
-  // Component-major layout only: gather the position column into an
-  // INTERLEAVED scratch buffer once per Verlet build. The build examines
-  // O(N * candidates) positions by row; under LayoutLeft each such read
-  // touches three far-apart component streams (three cache lines per
-  // candidate), which perf measured at ~2x the build cost at 4000
-  // particles/core. The O(N) sequential gather below is prefetch-friendly
-  // and runs at rebuild cadence only. The kernels consume base + runtime
-  // strides, so they read the scratch ({3, 1}) and the native column
-  // (view strides) through the same code path. Under particle-major the
-  // column is already interleaved and the scratch is skipped entirely.
+  // Component-major layout only: gather positions into an interleaved
+  // scratch buffer once per Verlet build, so each candidate read touches
+  // one cache line instead of three.
   std::vector<double> interleaved_positions;
   if constexpr (std::is_same_v<ParticleStore::StateVectorLayout,
                                Kokkos::LayoutLeft>) {
@@ -131,35 +111,19 @@ link_cell_kokkos(std::span<Cell *const> cells, BoxGeometry const &box_geo,
                                 : cuboid_minimum_image.dist2(a, b);
       };
 
-  // Iterate the cells' store-ROW bags directly and REBIND two cached views
-  // (p1 + partner) per work item via Particle::attach_to_store, instead of
-  // driving RowParticleRange iterators (each embeds a Particle by value, so
-  // std::next(it) and per-neighbour range begin()/end() would build fresh
-  // Particles). One reused view per role per work item (one cell per Kokkos
-  // work item) is thread-safe. Iteration ORDER is unchanged.
+  // Iterate store rows directly and rebind two views per work item; one
+  // cell per work item keeps this thread-safe.
   auto intra_kernel = [&cells, minimum_image_dist2, &verlet_criterion,
                        &id_to_index, &intra_operator, &interleaved_positions,
                        max_id](const int i) {
     auto &store = cells[i]->store();
-    // Contiguous store-row range; clean store, so index directly.
     auto const offset = cells[i]->offset();
     auto const n = cells[i]->count();
-    // Hoist raw id/position column pointers once per work item -- the
-    // per-candidate id and position reads are the hottest loads of the Verlet
-    // build, and the Particle accessors cost an attached-branch + view deref
-    // per candidate. LayoutRight vector columns are row-contiguous (element
-    // (row, j) at data() + 3 * row + j). The Particle views stay attached for
-    // the verlet_criterion (it may read types/flags); iteration order and
-    // arithmetic are unchanged.
+    // Raw id/position columns: the hottest loads of the Verlet build.
+    // The Particle views are still needed by verlet_criterion.
     auto const *const id_column = store.id_view().data();
-    // Layout-agnostic hoisted position access: base pointer plus the view's
-    // run-time strides (row stride, component stride). Particle-major
-    // (LayoutRight) gives {3, 1}; component-major (LayoutLeft) gives
-    // {1, padded extent}. See the StateVectorLayout toggle in ParticleStore.
+    // Positions are read as base pointer plus row and component strides.
     auto const &position_view = store.position_view();
-    // Prefer the interleaved rebuild-cadence scratch when populated
-    // (component-major layout); otherwise read the native column. Same
-    // base-plus-strides consumption either way.
     bool const use_scratch = not interleaved_positions.empty();
     auto const *const position_column =
         use_scratch ? interleaved_positions.data() : position_view.data();
@@ -176,13 +140,11 @@ link_cell_kokkos(std::span<Cell *const> cells, BoxGeometry const &box_geo,
       if (id_column[row_a] <= max_id) {
         auto const ii = id_to_index(id_column[row_a]);
         if (ii >= 0) {
-          // Hoist p1's position out of the inner loop (one read per outer
-          // particle instead of per pair candidate).
           auto const *const p1_base = position_column + row_a * pos_row_stride;
           auto const p1_pos =
               Utils::Vector3d{p1_base[0u], p1_base[pos_comp_stride],
                               p1_base[2u * pos_comp_stride]};
-          // pairs in this cell (j > i), same order as before
+          // pairs in this cell
           for (std::size_t b = a + 1u; b < n; ++b) {
             auto const row_b = offset + b;
             if (id_column[row_b] <= max_id) {
@@ -210,17 +172,11 @@ link_cell_kokkos(std::span<Cell *const> cells, BoxGeometry const &box_geo,
                        &id_to_index, &inter_operator, &interleaved_positions,
                        max_id](const int i) {
     auto &store = cells[i]->store();
-    // Contiguous store-row range; clean store, so index directly.
     auto const offset = cells[i]->offset();
     auto const n = cells[i]->count();
-    // Hoisted raw column pointers: see intra_kernel (incl. the layout-agnostic
-    // stride note). All cells share the one active ParticleStore, so the
-    // pointers are valid for neighbor cells too.
+    // All cells share one store, so the pointers are valid for neighbors.
     auto const *const id_column = store.id_view().data();
     auto const &position_view = store.position_view();
-    // Prefer the interleaved rebuild-cadence scratch when populated
-    // (component-major layout); otherwise read the native column. Same
-    // base-plus-strides consumption either way.
     bool const use_scratch = not interleaved_positions.empty();
     auto const *const position_column =
         use_scratch ? interleaved_positions.data() : position_view.data();
@@ -237,12 +193,11 @@ link_cell_kokkos(std::span<Cell *const> cells, BoxGeometry const &box_geo,
       if (id_column[row_a] <= max_id) {
         auto const ii = id_to_index(id_column[row_a]);
         if (ii >= 0) {
-          // Hoist p1's position out of the inner loops (see intra_kernel).
           auto const *const p1_base = position_column + row_a * pos_row_stride;
           auto const p1_pos =
               Utils::Vector3d{p1_base[0u], p1_base[pos_comp_stride],
                               p1_base[2u * pos_comp_stride]};
-          // pairs with neighboring cells, same order as before
+          // pairs with neighboring cells
           for (auto *neighbor : cells[i]->neighbors().red()) {
             auto &nb_store = neighbor->store();
             auto const nb_offset = neighbor->offset();
@@ -300,9 +255,7 @@ update_cabana_state(CellStructure &cell_structure,
   auto const &unique_particles = cell_structure.get_unique_particles();
   auto const n_part = unique_particles.size();
   auto const max_id = cell_structure.get_cached_max_local_particle_id();
-  // Recompute the store-side derived director, then point the pack's
-  // store-aliased views at the current store columns + translation/director
-  // views.
+  // Point the pack's store-aliased views at the current store columns.
 #if defined(ESPRESSO_GAY_BERNE) or defined(ESPRESSO_DIPOLES)
   cell_structure.update_director_view();
 #endif
@@ -416,21 +369,13 @@ update_cabana_state(CellStructure &cell_structure,
     ESPRESSO_CALI_MARK_END("Verlet list creation");
 #endif
   }
-  // Partial-update (no-rebuild) branch: NOTHING to commit. The pack does not
-  // own per-step particle data (position/velocity/etc. alias the ParticleStore
-  // columns, read by store row), and the only pack-owned commit writes --
-  // `type` and the has-exclusion `flags` -- are rebuild-cadence data written
-  // on the full-commit branch above (both are refreshed by a forced rebuild
-  // whenever they can change). The store-view rebind (bind_pack_store_views
-  // above) already repointed the aliased views for this step.
+  // Without a rebuild there is nothing to commit: per-step data aliases the
+  // ParticleStore columns.
 }
 
 #ifdef ESPRESSO_ELECTROSTATICS
-// Refresh the PACK-OWNED contiguous charge column from the authoritative
-// ParticleStore q column. This runs once per step (O(N)) ONLY when a coulomb
-// actor is active; the hot pair loop and the P3M gather/spread loops then read
-// `aosoa.charge(pack_index)` contiguously, which is O(pairs) >> O(N).
-// Pure-LJ runs never call this and pay zero cost.
+// Copy charges into the pack-indexed column read by the pair and P3M loops.
+// Called once per step only when a Coulomb actor is active.
 ESPRESSO_ATTR_ALWAYS_INLINE inline void
 refresh_pack_charges(CellStructure &cell_structure) {
   using execution_space = Kokkos::DefaultHostExecutionSpace;
@@ -446,8 +391,7 @@ refresh_pack_charges(CellStructure &cell_structure) {
 #endif
 
 #ifdef ESPRESSO_DIPOLES
-// Pack-owned dipm column refresh, guarded by an active dipolar actor
-// (see refresh_pack_charges for the rationale).
+// Copy dipole moments into the pack; see @c refresh_pack_charges.
 ESPRESSO_ATTR_ALWAYS_INLINE inline void
 refresh_pack_dipm(CellStructure &cell_structure) {
   using execution_space = Kokkos::DefaultHostExecutionSpace;

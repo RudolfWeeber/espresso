@@ -19,12 +19,10 @@
 
 #pragma once
 
-// Maximal-population store helpers shared by the field-completeness tests.
-// fill_maximal() writes EVERY ifdef-guarded store field to a distinct sentinel
-// derived from a seed; check_row_equal() compares two rows field-for-field
-// (incl. ragged contents). A field missed by any row-moving path (MigrationPack
-// pack/unpack, copy_row, permute_rebuild) FAILS a test rather than being
-// silently dropped. Shared between MigrationPack_test and ParticleStore_test.
+// Maximal-population store helpers for the field-completeness tests.
+// fill_maximal() writes every ifdef-guarded store field to a distinct sentinel
+// derived from a seed; check_row_equal() compares two rows field for field,
+// including ragged contents. A field missed by a row-moving path fails a test.
 
 #include <config/config.hpp>
 
@@ -46,12 +44,11 @@
 
 namespace maximal_population {
 
-// Build an empty store of exactly `count` rows (all defaults) and return it.
+// Build a store of exactly `count` default rows.
 inline ParticleStore make_store(std::size_t const count) {
   ParticleStore store{};
   store.begin_rebuild(count, 0u);
-  // assign_row every row so the columns/sidecars are seeded to their defaults
-  // (WithoutInitializing storage is otherwise garbage).
+  // assign_row every row to seed the defaults (the storage is uninitialized).
   std::vector<Particle> ps(count);
   for (std::size_t r = 0u; r < count; ++r) {
     store.assign_row(ps[r], static_cast<int>(r));
@@ -60,10 +57,8 @@ inline ParticleStore make_store(std::size_t const count) {
   return store;
 }
 
-// Distinct-sentinel fill of EVERY ifdef field of one store row. The `seed`
-// disambiguates rows (each field's value is derived from it) so a bug that
-// copies the wrong row is caught too. `with_bonds`/`with_exclusions` toggle the
-// ragged legs so the edge cases (bond-free particles) can reuse this helper.
+// Fill every ifdef field of one store row with sentinels derived from `seed`.
+// `with_bonds`/`with_exclusions` toggle the ragged legs.
 inline void fill_maximal(ParticleStore &store, int const row, double const seed,
                          bool const with_bonds = true,
                          bool const with_exclusions = true) {
@@ -205,8 +200,7 @@ inline std::vector<std::vector<int>> flatten_bonds(BondList const &bonds) {
   return out;
 }
 
-// Field-for-field equality of two store rows (incl. ragged contents). This is
-// the completeness check: every field fill_maximal() writes is verified here.
+// Field-for-field equality of two store rows, including ragged contents.
 inline void check_row_equal(ParticleStore const &a, int const ra,
                             ParticleStore const &b, int const rb) {
   BOOST_CHECK(a.position_value(ra) == b.position_value(rb));

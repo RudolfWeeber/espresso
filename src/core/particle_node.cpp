@@ -95,67 +95,36 @@ Utils::Cache<int, Particle> particle_fetch_cache(max_cache_size);
 /**
  * @brief Snapshot store backing the fetch cache.
  *
- * Every @ref Particle placed into @ref particle_fetch_cache is a view over
- * this head-node-local store. A particle received from a worker rank is
- * unpacked directly into a row here via @ref MigrationPack::unpack_rows; the
- * cached value is then a view over that row (all accessor reads go through
- * the store columns). Mirrors @c
- * Constraints::ShapeBasedConstraint::m_part_rep_store.
- *
- * Pointer-stability design (IMPORTANT):
- * @ref Utils::Cache is backed by a @c std::unordered_map<int,const Particle>,
- * whose nodes are stable across rehash but whose @c put() EVICTS a RANDOM
- * other element when the cache is full (@c drop_random_element). We therefore
- * do NOT keep raw @c Particle* addresses to re-assign on growth (an evicted
- * entry's address would dangle). Instead the store has a FIXED capacity per
- * invalidation epoch: it is lazily built once (on the first attach after an
- * invalidation) sized to the cache's capacity, and rows are handed out
- * monotonically. If the row counter would exceed the capacity, we simply drop
- * the whole cache and store (@ref reset_fetch_cache_store) and rebuild lazily
- * on the next attach — a cache is always safe to drop, and this avoids any
- * pointer bookkeeping or store-growth relocation. The capacity is capped so a
- * single epoch never over-allocates. */
+ * Every particle in @ref particle_fetch_cache is a view over a row of this
+ * store. The store has a fixed capacity per invalidation epoch, because the
+ * cache evicts random entries and growing the store would relocate rows.
+ * When the store is full, the cache and store are dropped together.
+ */
 ParticleStore fetch_cache_store;
 /** Next free row in @ref fetch_cache_store; -1 while the store is unbuilt. */
 int fetch_cache_store_next_row = -1;
 /** Capacity @ref fetch_cache_store was built with in the current epoch. */
 std::size_t fetch_cache_store_capacity = 0u;
-/** Co-ownership of the Kokkos runtime (mirrors @ref CellStructure's
- *  @c m_kokkos_handle and the analogous member of
- *  @ref Constraints::ShapeBasedConstraint). @c fetch_cache_store
- *  holds Kokkos Views that must be released before @c Kokkos::finalize().
- *  Captured lazily when the store first allocates (particle_node code runs
- *  well after Kokkos init, but we capture defensively the same way). */
+/** Keeps Kokkos alive while @c fetch_cache_store holds Views. */
 std::shared_ptr<KokkosHandle> fetch_cache_store_kokkos_handle;
 
-/** Upper bound on rows allocated per invalidation epoch, so a single epoch
- *  never over-allocates the store. The store never needs more rows than the
- *  cache can hold entries, so this is min(cache capacity, a sane cap). */
+/** Number of store rows allocated per invalidation epoch. */
 std::size_t fetch_cache_store_capacity_target() {
   constexpr std::size_t cap = 65536u;
   return std::min(particle_fetch_cache.max_size(), cap);
 }
 
-/** Release the snapshot store's columns and reset the epoch. Kept in lock-step
- *  with @ref particle_fetch_cache invalidation: dropping cached particles whose
- *  store rows we release simultaneously is exactly correct. */
+/** Release the snapshot store; must be paired with cache invalidation. */
 void reset_fetch_cache_store() {
   fetch_cache_store.release_columns();
   fetch_cache_store_next_row = -1;
   fetch_cache_store_capacity = 0u;
-  // Drop the Kokkos runtime co-ownership: the store now holds no Views, so
-  // keeping the handle would defer Kokkos::finalize() to this translation
-  // unit's static teardown, where the store static is destroyed AFTER the
-  // handle static (reverse construction order) and its (already released)
-  // Views would otherwise be touched post-finalize. Releasing both together
-  // keeps them in lock-step.
+  // Release the handle too, otherwise Kokkos::finalize() would run during
+  // static teardown before the store static is destroyed.
   fetch_cache_store_kokkos_handle.reset();
 }
 
-/** Allocate the fixed-capacity columns for a fresh epoch and reset the row
- *  counter to 0. Co-owns the Kokkos runtime so the columns can be released even
- *  if this translation unit outlives the last CellStructure (Kokkos is
- *  initialized by the time any particle fetch happens; capture defensively). */
+/** Allocate the store for a fresh epoch. */
 void build_fetch_cache_store() {
   fetch_cache_store_kokkos_handle = ::kokkos_handle;
   fetch_cache_store_capacity = fetch_cache_store_capacity_target();
@@ -165,22 +134,13 @@ void build_fetch_cache_store() {
 }
 
 /**
- * @brief Cache a fetched particle by unpacking its per-field buffer into
- * @ref fetch_cache_store.
+ * @brief Unpack a fetched particle into @ref fetch_cache_store and cache it.
  *
- * Grows nothing: the store is a fixed-capacity snapshot for the current
- * invalidation epoch (see the store's doc comment). Builds the store lazily on
- * first use, then hands out one monotonic row per call. The wire @p buffer
- * (produced by @ref mpi_send_particle_data_local's per-field pack) is unpacked
- * directly into that store row and a VIEW over the row is put into the cache.
- * If the store is exhausted mid-epoch, drops the cache and store and starts a
- * fresh epoch, then unpacks into row 0 of the new store. The returned pointer
- * aliases the cache's view entry and stays valid until the cache/store are next
- * invalidated.
+ * Starts a fresh epoch when the store is full.
  *
  * @param p_id    the fetched particle's id (the cache key).
  * @param buffer  the per-field packed row (exactly one row).
- * @returns       a pointer to the cached view (accessors read the store row).
+ * @returns       the cached view, valid until the next invalidation.
  */
 Particle const *cache_fetched_particle(int p_id,
                                        std::vector<char> const &buffer) {
@@ -188,7 +148,6 @@ Particle const *cache_fetched_particle(int p_id,
                          static_cast<std::size_t>(fetch_cache_store_next_row) >=
                              fetch_cache_store_capacity;
   if (exhausted) {
-    // Dropping the cache is always safe (it is a cache).
     particle_fetch_cache.invalidate();
     reset_fetch_cache_store();
   }
@@ -197,23 +156,13 @@ Particle const *cache_fetched_particle(int p_id,
   }
   auto const row = fetch_cache_store_next_row++;
   MigrationPack::unpack_rows(fetch_cache_store, row, buffer);
-  // Cache a VIEW over the freshly unpacked store row: its accessors read the
-  // store columns directly.
   auto const cached =
       particle_fetch_cache.put(p_id, fetch_cache_store.make_view(row));
   return cached;
 }
 
-/**
- * @brief Cache a MULTI-row per-field buffer into @ref fetch_cache_store.
- *
- * Unpacks a buffer of @c n rows (produced by @ref mpi_get_particles_local's
- * per-field pack) into consecutive fetch-cache-store rows and caches a view per
- * row, keyed by the row's own id (read back from the store). Handles store
- * exhaustion the same way as @ref cache_fetched_particle (drop the cache/store
- * and start a fresh epoch). The caller (prefetch) never requests more ids than
- * the cache capacity, so one epoch always suffices; the exhaustion guard is
- * defensive.
+/** @brief Unpack a multi-row buffer into @ref fetch_cache_store and cache
+ *  each row by its particle id.
  */
 void cache_fetched_rows(std::vector<char> const &buffer) {
   if (buffer.empty()) {
@@ -250,16 +199,12 @@ void cache_fetched_rows(std::vector<char> const &buffer) {
 
 void invalidate_fetch_cache() {
   particle_fetch_cache.invalidate();
-  // Cache and snapshot store lifecycles stay in lock-step: rows we release
-  // here back cached particles that we are dropping at the same time.
   reset_fetch_cache_store();
 }
 std::size_t fetch_cache_max_size() { return particle_fetch_cache.max_size(); }
 
 static void mpi_send_particle_data_local(int p_id) {
-  // Owner-side per-field pack: read the particle's live store row directly
-  // into a byte buffer. The owning rank's store must be clean so the row is
-  // valid. O(1) when clean.
+  // The store must be clean so the row is valid.
   get_cell_structure().ensure_particle_store_synchronized();
   auto const p = get_cell_structure().get_local_particle(p_id);
   auto const found = p and not p->is_ghost();
@@ -280,11 +225,7 @@ Particle get_particle_data(int p_id) {
   auto const pnode = get_particle_node(p_id);
 
   if (pnode == this_node) {
-    // The local path hands out a live particle whose accessor reads need valid
-    // ParticleStore rows. O(1) when the store is clean; rank-local.
-    // get_particle_data returns a by-value Particle VIEW (16-byte handle);
-    // the view aliases the live store row and is valid for the caller's
-    // immediate use.
+    // The returned view aliases the live store row.
     get_cell_structure().ensure_particle_store_synchronized();
     auto const p = get_cell_structure().get_local_particle(p_id);
     assert(p.has_value());
@@ -300,8 +241,6 @@ Particle get_particle_data(int p_id) {
   /* Cache miss, fetch the particle,
    * put it into the cache and return a pointer into the cache. */
   Communication::mpiCallbacks().call_all(mpi_send_particle_data_local, p_id);
-  // Receive the owner's per-field packed row and unpack it straight into the
-  // head-node fetch-cache store; the cached value is a view over that row.
   std::vector<char> buffer;
   ::comm_cart.recv(boost::mpi::any_source, boost::mpi::any_tag, buffer);
   return *cache_fetched_particle(p_id, buffer);
@@ -310,8 +249,7 @@ Particle get_particle_data(int p_id) {
 static auto
 get_local_particle_property(int p_id,
                             Utils::Vector3d (*getter)(Particle const &)) {
-  // Ensure the owning rank's particle has a valid ParticleStore row before the
-  // getter reads force/torque. O(1) when the store is clean; rank-local.
+  // The getter needs a valid store row.
   get_cell_structure().ensure_particle_store_synchronized();
   auto const p = get_cell_structure().get_local_particle(p_id);
   auto const found = p and not p->is_ghost();
@@ -354,8 +292,6 @@ static void mpi_get_particles_local() {
   std::vector<int> local_ids;
   boost::mpi::scatter(comm_cart, local_ids, 0);
 
-  // Per-field pack of the requested live store rows into one byte buffer;
-  // gathered to the head as a per-rank buffer.
   auto &cell_structure = get_cell_structure();
   std::vector<int> rows;
   rows.reserve(local_ids.size());
@@ -374,11 +310,7 @@ REGISTER_CALLBACK(mpi_get_particles_local)
 /**
  * @brief Fetch multiple particles into the head-node fetch cache at once.
  *
- * Groups the requested ids per owning rank, scatters the id lists, and gathers
- * one per-field packed buffer per rank; each buffer is unpacked straight into
- * @c fetch_cache_store (a view per row is cached, keyed by the row's id).
- * Particles are cached in an arbitrary (per-rank) order; every caller reads the
- * cache by id afterwards, so the order does not matter.
+ * Particles are cached in an arbitrary order.
  *
  * @param ids The ids of the particles that should be fetched (none local).
  */
@@ -405,8 +337,7 @@ static void mpi_get_particles(std::span<const int> ids) {
     assert(ignore.empty());
   }
 
-  // Gather one per-field packed buffer per rank and unpack each into the fetch
-  // cache. The head's own buffer is empty (it requests nothing of itself).
+  // The head node's own buffer is empty.
   std::vector<std::vector<char>> node_buffers(comm_cart.size());
   std::vector<char> const empty_buffer;
   boost::mpi::gather(comm_cart, empty_buffer, node_buffers, 0);
@@ -426,9 +357,7 @@ void prefetch_particle_data(std::span<const int> in_ids) {
   auto out_ids = std::back_inserter(ids);
 
   /* Don't prefetch particles already on the head node or already cached. */
-  // TODO(upstream): inverted predicate -- `has(id)` should be `!has(id)`; this
-  // never prefetches uncached particles. Pre-existing upstream bug in a cold
-  // multi-rank path; fix in a separate upstream PR.
+  // TODO(upstream): inverted predicate, should be `!has(id)`.
   std::ranges::copy_if(in_ids, out_ids, [](int id) {
     return (get_particle_node(id) != this_node) && particle_fetch_cache.has(id);
   });
@@ -437,7 +366,7 @@ void prefetch_particle_data(std::span<const int> in_ids) {
   if (ids.size() > particle_fetch_cache.max_size())
     ids.resize(particle_fetch_cache.max_size());
 
-  /* Fetch the particles (unpacked directly into the fetch cache). */
+  /* Fetch the particles... */
   mpi_get_particles(ids);
 }
 
@@ -585,8 +514,7 @@ static bool maybe_insert_particle(int p_id, Utils::Vector3d const &pos) {
   auto image_box = Utils::Vector3i{};
   box_geo.fold_position(folded_pos, image_box);
 
-  // Build the new particle into a staging-store row via a view, then hand it
-  // to add_local_particle, which stages the underlying row into the home cell.
+  // Build the particle in a staging-store row.
   auto &cell_structure = get_cell_structure();
   auto new_part = cell_structure.make_new_particle_view();
   new_part.id() = p_id;

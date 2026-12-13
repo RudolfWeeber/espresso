@@ -84,11 +84,8 @@ CellStructure::~CellStructure() {
          "~CellStructure: ghost force reduction still in flight at destruction "
          "— ghosts_reduce_forces_finish() was not called");
   clear_local_properties();
-  // Release the ParticleStore columns while Kokkos is still alive; the handle
-  // reset below may finalize Kokkos, and leaving the store's Views to
-  // member-destruction would free them after Kokkos::finalize.
+  // The handle reset below may finalize Kokkos: free the stores first.
   m_particle_store.release_columns();
-  // Same Kokkos-lifetime constraint for the migration staging store.
   m_staging_store.release_columns();
   // Kokkos handle can only be freed after all Cabana containers have been freed
   m_kokkos_handle.reset();
@@ -113,10 +110,7 @@ void CellStructure::clear_local_properties() {
   m_aosoa.reset();
   m_verlet_list_cabana.reset();
   m_bond_state->clear();
-  // Release the Kokkos-backed views owned here (translation view and derived
-  // director). The pack's aliasing views were just dropped by
-  // m_aosoa.reset() above, so releasing the owners now is safe and must happen
-  // while Kokkos is still alive (see the destructor's release ordering).
+  // Must run while Kokkos is alive.
   m_pack_index_to_store_row = Kokkos::View<int *, Kokkos::HostSpace>{};
 #if defined(ESPRESSO_GAY_BERNE) or defined(ESPRESSO_DIPOLES)
   m_director_view = Kokkos::View<double *[3], ParticleStore::StateVectorLayout,
@@ -313,13 +307,7 @@ void CellStructure::reset_local_properties() {
   reset_torque_replicas_if_dirty();
   reset_dip_fld_replicas_if_dirty();
   reset_virial_replicas_if_dirty();
-  // The has-exclusion `flags` column is NOT zeroed here. This runs on every
-  // partial-update (no-rebuild) step; the flag is rebuild-cadence data
-  // (commit_particle writes it only on rebuild, and exclusion changes force a
-  // rebuild), so it is valid across partial steps and must be preserved. It is
-  // (re)zeroed and rewritten on the rebuild path (rebuild_local_properties +
-  // the full-commit loop). Zeroing it here would drop live exclusion flags for
-  // the rest of the step.
+  // The exclusion `flags` column is only written on rebuild and must be kept.
 }
 
 void CellStructure::update_bond_storage(int &pair_count, int &angle_count,
@@ -335,7 +323,6 @@ void CellStructure::update_bond_storage(int &pair_count, int &angle_count,
     auto const partner_ids = bond.partner_ids();
     try {
       auto const partners = resolve_bond_partners(partner_ids);
-      // resolve_bond_partners yields by-value Particle views.
       // NOLINTNEXTLINE(clang-analyzer-security.ArrayBound)
       if (partners.size() == 1u) { // pair bonds
         auto p_index = Kokkos::atomic_fetch_add(&pair_count, 1);
@@ -366,15 +353,8 @@ void CellStructure::set_index_map() {
 #ifdef ESPRESSO_CALIPER
   ESPRESSO_CALI_MARK_FUNCTION;
 #endif
-  // Rebuild the pack-order participant list (m_unique_particles) directly from
-  // the synchronized store. The pack order is the local prefix (store rows
-  // [0, n_local) in row order == pack order, so pack index i == store row i on
-  // the local prefix) followed by the deduped ghost tail (first occurrence of
-  // each ghost id not owned by a local, in store-row order). The by-value views
-  // are materialized into m_unique_particle_views (the owning backing) and
-  // m_unique_particles points into it. The dedup reuses the id->store-row map
-  // the store rebuild just built (m_id_to_store_row): "locals win, then first
-  // valid ghost row wins" is precisely what that map resolves each id to.
+  // Pack order: all local rows, then each ghost row the particle index
+  // resolves its id to.
   assert(not m_particle_store.is_dirty());
   auto &unique_particles = m_unique_particles;
   auto &unique_particle_views = m_unique_particle_views;
@@ -393,7 +373,6 @@ void CellStructure::set_index_map() {
     auto const &p = unique_particle_views.emplace_back(
         m_particle_store.make_view(static_cast<int>(r)));
     max_id = std::max(p.id(), max_id);
-    // Count bonds only on the local prefix (never walk ghosts).
     for (auto const bond : p.bonds()) {
       auto const partner_ids = bond.partner_ids();
       if (partner_ids.empty()) {
@@ -408,9 +387,6 @@ void CellStructure::set_index_map() {
       }
     }
   }
-  // Ghost tail: the deduped ghosts, in store-row order. A ghost row
-  // participates iff its id resolves (in m_id_to_store_row) back to THIS row --
-  // i.e. it is the winning (first, not-shadowed-by-a-local) copy of that id.
   for (std::size_t r = n_local; r < n_total; ++r) {
     auto const id = m_particle_store.id(static_cast<int>(r));
     if (id < 0) {
@@ -427,7 +403,7 @@ void CellStructure::set_index_map() {
         m_particle_store.make_view(static_cast<int>(r)));
     max_id = std::max(p.id(), max_id);
   }
-  // The backing buffer is now final-sized: take stable pointers into it.
+  // The buffer is final-sized: the pointers stay stable.
   unique_particles.reserve(unique_particle_views.size());
   for (auto &p : unique_particle_views) {
     unique_particles.emplace_back(std::addressof(p));
@@ -437,11 +413,7 @@ void CellStructure::set_index_map() {
   m_cached_max_local_particle_id = max_id;
   m_num_local_particles_cached = unique_particles.size();
 
-  // Build the pack-index -> store-row translation view. The store must already
-  // be synchronized (rows assigned) by the caller. The local prefix is the
-  // identity: the pack order matches ensure_particle_store_synchronized's local
-  // loop, so pack index i equals store row i for every local particle. Only the
-  // deduped ghost tail needs a real translation.
+  // Pack-index to store-row map; the identity on the locals.
   assert(not m_particle_store.is_dirty());
   auto const n_unique = unique_particles.size();
   if (m_pack_index_to_store_row.extent(0) != n_unique) {
@@ -451,7 +423,6 @@ void CellStructure::set_index_map() {
   }
   for (std::size_t i = 0u; i < n_unique; ++i) {
     m_pack_index_to_store_row(i) = unique_particles[i]->store_row();
-    // local prefix must be the identity (see comment above)
     assert(i >= n_local or m_pack_index_to_store_row(i) == static_cast<int>(i));
   }
   static_cast<void>(n_local);
@@ -462,14 +433,8 @@ void CellStructure::bind_pack_store_views() {
   aosoa.position = m_particle_store.position_view();
   aosoa.image = m_particle_store.image_box_view();
   aosoa.velocity = m_particle_store.velocity_view();
-  // id/mass/charge alias the authoritative ParticleStore scalar columns
-  // (indexed by store row), like position/velocity, and are read only on cold
-  // paths (bond kernels; charge is needed by BondedCoulomb even with no coulomb
-  // solver, so it must always be valid). type is a pack-owned contiguous column
-  // written on rebuild in commit_particle, and pair_charge/pair_dipm are
-  // pack-owned contiguous hot-path columns refreshed per step by
-  // refresh_pack_charges/refresh_pack_dipm when the corresponding solver is
-  // active; those pack-owned columns are not bound here.
+  // Charge must always be valid: BondedCoulomb needs it without a solver.
+  // type, pair_charge and pair_dipm are pack-owned and not bound here.
   aosoa.id = m_particle_store.id_view();
 #ifdef ESPRESSO_ELECTROSTATICS
   aosoa.charge = m_particle_store.q_view();
@@ -521,31 +486,18 @@ CellStructure::CellStructure(BoxGeometry const &box)
   mark_particle_store_dirty();
 }
 
-// Permutation builder. Walks cells in the rebuild order and emits perm[] (old
-// row per surviving new row, -1 for staged/ghost) + the future (offset, count)
-// per cell. Rebuild order: local cells in span order, then ghost cells; per
-// cell surviving rows in RAW range order, then staged in push order. A row
-// dropped mid-epoch is marked pending-removed on the store; it is NOT carried
-// into the permutation (the row is dropped by this rebuild), so surviving rows
-// keep their store-row order. Must be called BEFORE the permute rebuild swaps
-// the generation out (it reads the current-generation pending-removal mask and
-// the cells' current ranges).
+// Must run before permute_rebuild: reads the current pending-removal mask
+// and cell ranges.
 void CellStructure::build_resort_permutation(
     std::vector<int> &permutation,
     std::vector<std::pair<std::size_t, std::size_t>> &cell_ranges) const {
   permutation.clear();
   cell_ranges.clear();
   auto const &store = m_particle_store;
-  // The permutation entry for a new row is the OLD store row it survives from
-  // (>= 0), or -1 for a staged / fresh-ghost row that carries no old-generation
-  // data. permutation.size() walks the future contiguous store; each cell's
-  // future range is [offset, offset + count).
   auto emit_cells = [&permutation, &cell_ranges,
                      &store](std::span<Cell *const> cells) {
     for (auto const *cell : cells) {
       auto const offset = permutation.size();
-      // Surviving committed rows: preserve by old row, in raw range order,
-      // skipping any dropped (pending-removed) rows.
       auto const raw_offset = cell->offset();
       auto const raw_count = cell->count();
       for (std::size_t k = 0u; k < raw_count; ++k) {
@@ -555,9 +507,7 @@ void CellStructure::build_resort_permutation(
         }
         permutation.push_back(old_row);
       }
-      // Staged rows (new / migrated / fresh ghost) in push order: no old-
-      // generation row, so a sentinel -1 (the permute rebuild seeds defaults;
-      // the caller copies a staged local's data into the row via copy_row).
+      // Staged rows have no old row.
       for (std::size_t k = 0u; k < cell->staged().size(); ++k) {
         permutation.push_back(-1);
       }
@@ -573,8 +523,6 @@ void CellStructure::ensure_particle_store_synchronized() {
   if (not m_particle_store.is_dirty()) {
     return;
   }
-  // Wire every cell to the store (cheap; idempotent) so that Cell::particles()
-  // and Cell::store() work throughout the rebuild and the following step.
   auto wire_stores = [this](std::span<Cell *const> cells) {
     for (auto *cell : cells) {
       cell->set_store(m_particle_store);
@@ -583,10 +531,7 @@ void CellStructure::ensure_particle_store_synchronized() {
   wire_stores(decomposition().local_cells());
   wire_stores(decomposition().ghost_cells());
 
-  // A cell's content = its surviving committed rows (the raw range minus
-  // pending-removed rows) + its staged particles. Count both (the live count)
-  // so the permute rebuild sizes the columns for the new generation.
-  // rows().size() is the LIVE count (excludes pending-removed).
+  // rows() excludes pending-removed rows.
   auto cell_count = [](Cell const *cell) {
     return cell->rows().size() + cell->staged().size();
   };
@@ -599,33 +544,14 @@ void CellStructure::ensure_particle_store_synchronized() {
     n_ghost += cell_count(cell);
   }
 
-  // Resort as a pure column permutation:
-  //   1. build the permutation (old row per surviving new row, -1 for staged /
-  //      fresh-ghost) + the future (offset, count) per cell, walking cells in
-  //      the rebuild order (locals then ghosts; per cell surviving rows in raw
-  //      range order skipping dropped rows, then staged in push order);
-  //   2. permute_rebuild moves every surviving column/sidecar in one pass per
-  //      column (contiguous, vectorizable) and seeds the -1 rows to the
-  //      new-particle defaults;
-  //   3. copy each staged LOCAL's source-store row into its (already
-  //      default-seeded) new row via copy_row (fresh-default ghosts stay at
-  //      defaults for the ghost exchange to fill);
-  //   4. write the (offset, count) back onto each Cell and clear its staging.
-  // The order contract is surviving-then-staged per cell, cells in span order.
+  // Step 1: build the permutation and the new cell ranges.
   std::vector<int> permutation;
   std::vector<std::pair<std::size_t, std::size_t>> cell_ranges;
   build_resort_permutation(permutation, cell_ranges);
   assert(permutation.size() == n_local + n_ghost);
 
 #ifdef ESPRESSO_ADDITIONAL_CHECKS
-  // Self-check of the permuted result: capture the id each new row is EXPECTED
-  // to carry, sourced exactly as the permute path sources it -- a survivor
-  // keeps the current-generation id at its old row; a staged row takes its
-  // source-store id (or -1 for a fresh, source-less ghost). Captured NOW,
-  // before permute_rebuild swaps the generation out; verified row-for-row
-  // against the store AFTER the rebuild (below). This is the
-  // both-paths-in-debug cross-verification flipped to a self-check of the
-  // permuted result.
+  // Expected id per new row, checked after the rebuild.
   std::vector<int> debug_expected_ids;
   debug_expected_ids.reserve(permutation.size());
   {
@@ -655,11 +581,7 @@ void CellStructure::ensure_particle_store_synchronized() {
   }
 #endif
 
-  // Capture each staged entry's source (store + row) in the SAME walk order the
-  // builder used, paired with the future row it lands in, so the copy_row step
-  // can overwrite the default-seeded staged-local rows after the permute. The
-  // walk mirrors build_resort_permutation: per cell, surviving (live) rows fill
-  // the leading part of the cell's range, then staged rows fill the tail.
+  // Destination row of each staged entry, in build_resort_permutation order.
   struct StagedCopy {
     ParticleStore *source_store;
     int source_row;
@@ -671,7 +593,6 @@ void CellStructure::ensure_particle_store_synchronized() {
     auto collect_staged = [this, &new_row,
                            &staged_copies](std::span<Cell *const> cells) {
       for (auto *cell : cells) {
-        // Skip the surviving-row leading part (their perm entries are >= 0).
         auto const raw_offset = cell->offset();
         auto const raw_count = cell->count();
         for (std::size_t k = 0u; k < raw_count; ++k) {
@@ -695,20 +616,16 @@ void CellStructure::ensure_particle_store_synchronized() {
     assert(new_row == permutation.size());
   }
 
-  // Step 2: permute every surviving column from the retired generation and seed
-  // the -1 (staged / fresh-ghost) rows to defaults, in one pass per column.
+  // Step 2: move surviving rows, seed the others to defaults.
   m_particle_store.permute_rebuild(permutation, n_local, n_ghost);
 
-  // Step 3: copy each staged LOCAL's source row into its new (default-seeded)
-  // row. The source (staging) store rows stay valid until clear_staging_store
-  // below.
+  // Step 3: copy staged rows; new ghost rows stay at defaults.
   for (auto const &copy : staged_copies) {
     m_particle_store.copy_row(*copy.source_store, copy.source_row,
                               copy.destination_row);
   }
 
-  // Step 4: write the (offset, count) collapse back onto each cell and clear
-  // its staging area. The ranges tile [0, n_total) contiguously in cell order.
+  // Step 4: write the new ranges back onto the cells.
   {
     std::size_t range_index = 0u;
     auto writeback = [&cell_ranges,
@@ -724,27 +641,14 @@ void CellStructure::ensure_particle_store_synchronized() {
     assert(range_index == cell_ranges.size());
   }
 
-  // Every staged row reference has now been copied into a committed row
-  // (copy_row above), so the staging store's rows are consumed. Reset its row
-  // counter here -- NOT in the decompositions' resort -- because a staged
-  // {staging_store, row} reference must stay valid from the moment it is staged
-  // until THIS commit reads it. Clearing at resort end would recycle staging
-  // rows that the two hybrid children, or the deferred commit=false hot path,
-  // still reference. Clearing at commit makes the staging counter monotonic
-  // across a resort cycle and reset exactly when the referenced data is
-  // consumed. (Fresh-default staged entries carry a null source store and
-  // reference no staging row, so this is harmless for ghosts.)
+  // Staged rows must stay valid until this commit, so the staging store is
+  // cleared here and not at the end of a resort.
   clear_staging_store();
 
-  // Refresh the id -> store-row index from the freshly assigned rows (locals
-  // win over ghost copies of the same id).
   rebuild_particle_index();
 
 #ifdef ESPRESSO_ADDITIONAL_CHECKS
-  // Verify each cell's committed range matches the store: the store id at each
-  // range row equals the id of the view at the same position, and the live
-  // range has no pending-removed rows (the rebuild cleared the mask). Covers
-  // local + ghost.
+  // Each cell range must match the store and have no pending removals.
   auto check_cell_rows = [this](std::span<Cell *const> cells) {
     for (auto *cell : cells) {
       auto const raw_offset = cell->offset();
@@ -770,11 +674,7 @@ void CellStructure::ensure_particle_store_synchronized() {
   check_cell_rows(decomposition().local_cells());
   check_cell_rows(decomposition().ghost_cells());
 
-  // Self-check of the permuted result: the builder produced one permutation
-  // entry per new row in the SAME order the permute rebuild filled them, so the
-  // store id at each new row must equal the id captured from that entry's
-  // source before the swap. A mismatch means the permutation builder and the
-  // permute rebuild disagree on the row order.
+  // The ids must match the ones captured before the rebuild.
   if (permutation.size() != m_particle_store.number_of_particles()) {
     throw std::runtime_error(
         "resort permutation size " + std::to_string(permutation.size()) +
@@ -791,8 +691,7 @@ void CellStructure::ensure_particle_store_synchronized() {
                                " but store holds " + std::to_string(stored_id));
     }
   }
-  // The (offset, count) ranges must tile [0, n_total) contiguously and match
-  // each cell's committed row span (the collapse written back above).
+  // The cell ranges must tile the store contiguously.
   {
     std::size_t expected_offset = 0u;
     auto check_ranges = [&expected_offset](std::span<Cell *const> cells) {
@@ -813,11 +712,6 @@ void CellStructure::ensure_particle_store_synchronized() {
 }
 
 void CellStructure::ensure_staging_capacity(std::size_t const needed) {
-  // Grow the staging store when it cannot hold @p needed rows. The staging
-  // store's own rows must survive the growth, so a fresh larger store is built
-  // and every already-staged row is copied into it via copy_row; the small
-  // store is then swapped in. Capacity doubles (min 8) to amortize the copies
-  // over a batch of stages.
   if (needed <= m_staging_store_capacity) {
     return;
   }
@@ -861,23 +755,14 @@ Particle CellStructure::make_new_particle_view() {
 
 void CellStructure::rebuild_particle_index() {
   assert(not m_particle_store.is_dirty());
-  // Rebuild the id -> store-row map wholesale from the (synchronized) store.
-  // This is the single write site of m_id_to_store_row.
   m_id_to_store_row.clear();
   auto const n_local = m_particle_store.number_of_local_particles();
-  // Index locals (rows [0, n_local)); their id columns are valid.
   for (std::size_t r = 0u; r < n_local; ++r) {
     update_particle_index(m_particle_store.id(static_cast<int>(r)),
                           static_cast<int>(r));
   }
-  // Also index the ALREADY-VALID ghost rows: a bare rebuild (e.g. an
-  // add_particle commit, the clean-store forces.cpp sync, or resort_particles'
-  // end-of-function sync) must not drop the ghost index entries a prior
-  // ghosts_update established, or a ghost-id lookup (LB coupling's
-  // is_ghost_for_local_particle, collision detection) would see no row. FRESH
-  // ghost rows just created by resize_ghost_storage carry a default id (-1) and
-  // are skipped by index_ghost_particles; they are picked up by a later
-  // index_ghost_particles once ghosts_update fills their id columns.
+  // Keep the ghosts already filled by ghosts_update; new ghost rows have id -1
+  // and are indexed after the next ghosts_update.
   index_ghost_particles();
 }
 
@@ -885,13 +770,7 @@ void CellStructure::index_ghost_particles() {
   assert(not m_particle_store.is_dirty());
   auto const n_total = m_particle_store.number_of_particles();
   auto const n_local = m_particle_store.number_of_local_particles();
-  // Ghost rows [n_local, n_total): record the store row for each ghost whose id
-  // is VALID (>= 0; a freshly resized ghost carries -1 until ghosts_update
-  // fills it) and not already mapped by a local (locals win) or by an earlier
-  // ghost of the same id (first valid row wins). The local prefix of the map is
-  // left intact; this appends the ghost tail. Idempotent: a ghost id already
-  // present is skipped, so re-running after ghosts_update only adds the
-  // newly-valid ghosts.
+  // New ghost rows have id -1 until ghosts_update fills them.
   for (std::size_t r = n_local; r < n_total; ++r) {
     auto const id = m_particle_store.id(static_cast<int>(r));
     if (id < 0 or get_local_particle(id).has_value()) {
@@ -911,10 +790,7 @@ void CellStructure::check_particle_index() const {
       throw std::runtime_error("Particle id out of bounds.");
     }
 
-    // Particles are by-value views over store rows, so the resolved view and
-    // the iterated view have DIFFERENT addresses even for the same particle.
-    // Check identity by store row instead of by address: both must resolve to
-    // the same row of the same store.
+    // Views are compared by store row, not by address.
     auto const indexed = get_local_particle(id);
     if (not indexed or indexed->store() != p.store() or
         indexed->store_row() != p.store_row()) {
@@ -922,9 +798,7 @@ void CellStructure::check_particle_index() const {
     }
   }
 
-  /* checks: local particle id. The map also holds ghost entries (for ghost-id
-   * lookups), so count only the LOCAL (non-ghost) entries when comparing
-   * against local_particles(). */
+  /* checks: local particle id. The index also holds ghosts. */
   std::size_t local_part_cnt = 0u;
   for (int n = 0; n < get_max_local_particle_id() + 1; n++) {
     auto const indexed = get_local_particle(n);
@@ -969,12 +843,7 @@ void CellStructure::remove_particle(int id) {
 
   for (auto cell : decomposition().local_cells()) {
     cell->set_store(m_particle_store);
-    // Iterate the committed rows by RAW position. drop_row marks the matching
-    // row pending-removed (the live iteration skips it immediately, so
-    // the removed particle is invisible before the next rebuild resolves it); a
-    // kept particle has any bond to the removed id stripped (written through
-    // the view into the store's bond sidecar, preserved by the next rebuild). A
-    // row already marked pending (a prior drop) is skipped.
+    // drop_row marks the row pending-removed until the next rebuild.
     auto const offset = cell->offset();
     auto const count = cell->count();
     for (std::size_t index = 0u; index < count; ++index) {
@@ -990,10 +859,7 @@ void CellStructure::remove_particle(int id) {
       }
     }
   }
-  // Eagerly invalidate the id -> store-row entry so no stale row is readable
-  // through get_local_particle before the next store rebuild. The full map is
-  // still rebuilt wholesale at the next ensure_particle_store_synchronized
-  // (which renumbers every row); this just closes the intervening window.
+  // Hide the particle from get_local_particle until the next rebuild.
   if (id >= 0 and static_cast<unsigned int>(id) < m_id_to_store_row.size()) {
     m_id_to_store_row[static_cast<unsigned int>(id)] = no_store_row;
   }
@@ -1007,9 +873,6 @@ std::optional<Particle> CellStructure::add_local_particle(Particle &&p) {
     auto const id = p.id();
     append_staged_particle(*sort_cell, std::move(p));
     mark_particle_store_dirty();
-    // Commit immediately so the new particle is live (indexed, iterable,
-    // readable) right after this call. Return a fresh by-value view resolved
-    // via the id -> store-row map.
     ensure_particle_store_synchronized();
     return get_local_particle(id);
   }
@@ -1031,15 +894,11 @@ std::optional<Particle> CellStructure::add_particle(Particle &&p) {
   auto const id = p.id();
   append_staged_particle(*cell, std::move(p));
   mark_particle_store_dirty();
-  // Commit immediately so the new particle is live right after this call.
-  // Return a fresh by-value view resolved via the id -> store-row map.
   ensure_particle_store_synchronized();
   return get_local_particle(id);
 }
 
 int CellStructure::get_max_local_particle_id() const {
-  // The id -> store-row map is indexed by id; the highest id present on this
-  // rank is the highest index carrying a valid (non-sentinel) row.
   auto const it =
       std::ranges::find_if(std::ranges::views::reverse(m_id_to_store_row),
                            [](int const row) { return row != no_store_row; });
@@ -1075,21 +934,14 @@ void CellStructure::remove_all_particles() {
   for (auto cell : decomposition().local_cells()) {
     CellParticleStorage::clear_particles(*cell);
   }
-  // Also clear the GHOST cells: they hold ghost copies of the now-deleted
-  // particles. If left in place, the next store rebuild would
-  // re-index those stale ghost rows (rebuild_particle_index indexes valid
-  // ghosts), so get_local_particle would still report the deleted ids as
-  // present -- e.g. a fresh add of the same id would wrongly see "already
-  // exists". Emptying them keeps the index consistent with the emptied system.
+  // Clear the ghosts too, otherwise the next rebuild would index their ids.
   for (auto cell : decomposition().ghost_cells()) {
     CellParticleStorage::clear_particles(*cell);
   }
 
   clear_particle_index();
   clear_bond_properties();
-  // clear_particles() above only resets each cell's row range and staging
-  // buffer; the store still holds the rows, so it must be marked dirty for the
-  // next rebuild to drop them.
+  // The store still holds the rows until the next rebuild.
   mark_particle_store_dirty();
   clear_particle_node();
   get_system().on_particle_change();
@@ -1129,8 +981,7 @@ void CellStructure::ghosts_count() {
       *decomposition().halo_plan(), *get_system().box_geo, GHOSTTRANS_PARTNUM,
       {GhostComm::Direction::Push, GhostComm::Combine::Overwrite},
       m_ghost_buffers);
-  // The PARTNUM step resized the ghost cells, i.e. it staged fresh ghost rows;
-  // the store must be rebuilt before the DATA step reads committed views.
+  // PARTNUM staged new ghost rows.
   mark_particle_store_dirty();
 }
 
@@ -1233,26 +1084,11 @@ void CellStructure::resort_particles(bool global_flag, bool commit) {
   assert(not m_pending_ghost_reduce.has_value() &&
          "resort_particles: ghost force reduction is still in flight — "
          "call ghosts_reduce_forces_finish() first");
-  // The id -> store-row index is rebuilt wholesale from the store by
-  // ensure_particle_store_synchronized after the resort (see
-  // rebuild_particle_index), so no incremental index bookkeeping is needed
-  // during the resort. The `diff` is still collected (the decomposition
-  // contract) but only for its "cells touched" side effect; index correctness
-  // comes from the rebuild. Clear the stale index now so nothing reads a
-  // dangling entry in the resort window (get_local_particle is not called
-  // there).
+  // The particle index is rebuilt by the next store rebuild.
   clear_particle_index();
 
-  // Drop every ghost row. A resort invalidates the ghost layer wholesale, and
-  // the id -> store-row map is rebuilt below from ALL live rows, ghosts
-  // included (locals win, but an id owned by nobody local still resolves to its
-  // deduped ghost row -- that is the map's documented contract). Carrying stale
-  // ghosts into that rebuild would resurrect ids the resort just removed: a
-  // caller that treats "resolves" as "exists" (e.g. the ParticleHandle
-  // creation guard) would then refuse to re-create a freed id on the rank that
-  // still held its ghost. This mirrors invalidate_ghosts() in the AoS layout,
-  // which drops ghost entries from the index at the same point. The ghosts are
-  // re-established by the very next ghosts_count + ghost update.
+  // Drop all ghosts, otherwise the index rebuild would resurrect the ids of
+  // removed particles. The next ghosts_count re-creates them.
   for (auto *cell : m_decomposition->ghost_cells()) {
     cell->set_store(m_particle_store);
     CellParticleStorage::resize_ghost_storage(*cell, 0ul);
@@ -1260,8 +1096,6 @@ void CellStructure::resort_particles(bool global_flag, bool commit) {
 
   std::vector<ParticleChange> diff;
 
-  // Ensure every cell knows the store before the decomposition mutates cell
-  // storage (extract_row / insert / ghost resize all need Cell::store()).
   for (auto *cell : m_decomposition->local_cells()) {
     cell->set_store(m_particle_store);
   }
@@ -1269,27 +1103,12 @@ void CellStructure::resort_particles(bool global_flag, bool commit) {
     cell->set_store(m_particle_store);
   }
 
-  // Mark the store dirty BEFORE the decomposition's resort: the dirty flag must
-  // be truthful DURING the resort window. HybridDecomposition runs an internal
-  // PARTNUM+ghost update inside that window, and the columnar ghost paths must
-  // see dirty and fall back to the per-particle path there.
+  // Mark dirty before the resort: HybridDecomposition runs ghost updates
+  // inside it, which must see the dirty flag.
   mark_particle_store_dirty();
   m_decomposition->resort(global_flag, diff);
   static_cast<void>(diff);
 
-  // Commit the staged (migrated/new) particles into store rows and rebuild the
-  // id -> store-row index: resort cleared the index and staged the moved
-  // particles, so a caller reading the index right after resort (e.g. the
-  // ADDITIONAL_CHECKS below, or a direct/unit-test resort_particles call) must
-  // see a consistent, populated index. Rank-local (no MPI), so it does not
-  // affect the collective ordering the caller relies on.
-  //
-  // The hot-path caller (update_ghosts_and_resort_particle) passes commit=false
-  // to DEFER this to a single rebuild AFTER ghosts_count, so locals are not
-  // committed here only to be re-copied by a second whole-store rebuild moments
-  // later. ghosts_count sizes ghost cells from the SOURCE cell's Cell::size
-  // (committed rows + staged), so it does not need the locals committed first;
-  // and nothing reads the index in the deferred window.
   if (commit) {
     ensure_particle_store_synchronized();
   }
@@ -1300,11 +1119,6 @@ void CellStructure::resort_particles(bool global_flag, bool commit) {
   m_le_pos_offset_at_last_resort = lebc.pos_offset;
 
 #ifdef ESPRESSO_ADDITIONAL_CHECKS
-  // These checks read the id -> store-row index / sorted store, which only
-  // exist after the commit above; when the commit is deferred, the caller runs
-  // its own sync and the equivalent checks
-  // (ensure_particle_store_synchronized's cell-row validation) after
-  // ghosts_count.
   // A failed check is reported as a runtime error: throwing on a single rank
   // would leave the other ranks blocked in the next collective call.
   if (commit) {
@@ -1323,8 +1137,6 @@ void CellStructure::set_atom_decomposition() {
   auto &local_geo = *system.local_geo;
   auto const &box_geo = *system.box_geo;
   auto atom = std::make_unique<AtomDecomposition>(::comm_cart, box_geo);
-  // Install the per-field migration staging handle: the decomposition's resort
-  // routes migrating particles through this store's staging store.
   atom->set_migration_staging(make_migration_staging());
   set_particle_decomposition(std::move(atom));
   m_type = CellStructureType::NSQUARE;
@@ -1355,19 +1167,11 @@ void CellStructure::set_hybrid_decomposition(double cutoff_regular,
       ::comm_cart, cutoff_regular, m_verlet_skin,
       [&system]() { return system.get_global_ghost_flags(); }, box_geo,
       local_geo, n_square_types);
-  // Let the hybrid decomposition commit staged particles to store rows between
-  // its internal resort and ghost communications (see
-  // HybridDecomposition::resort). Mark the store dirty first: the ghost resize
-  // (resize_ghost_storage) stages ghosts WITHOUT marking dirty, so a bare
-  // ensure_particle_store_synchronized would early-return (clean store) and
-  // never commit them; forcing the rebuild guarantees the staged particles
-  // (migrated locals AND freshly resized ghosts) become committed rows.
+  // The ghost resize does not mark the store dirty, so force the rebuild.
   hybrid->set_commit_store([this]() {
     mark_particle_store_dirty();
     ensure_particle_store_synchronized();
   });
-  // Install the per-field migration staging handle; the hybrid propagates it to
-  // its two child decompositions, which run the wire exchange.
   hybrid->set_migration_staging(make_migration_staging());
   set_particle_decomposition(std::move(hybrid));
   m_type = CellStructureType::HYBRID;
@@ -1411,32 +1215,15 @@ void CellStructure::update_ghosts_and_resort_particle(unsigned data_parts) {
   if (global_resort != Cells::RESORT_NONE) {
     auto const do_global_resort = (global_resort & Cells::RESORT_GLOBAL) != 0;
 
-    /* Resort cell system. Defer the local commit (commit=false) so it is folded
-     * into the SINGLE post-ghosts_count store rebuild below, instead of
-     * committing locals here and re-copying every local column a second time in
-     * that rebuild. */
+    /* Resort cell system; commit after ghosts_count in a single rebuild. */
     resort_particles(do_global_resort, /*commit=*/false);
-    /* After resort the migrated/new locals are STAGED (not yet committed to
-     * store rows). ghosts_count sizes every ghost cell from its source (local)
-     * cell's Cell::size, which counts committed rows + staged, so staged locals
-     * are counted correctly and do not need committing first. Count ghosts
-     * (stages ghost slots + marks the store dirty), then rebuild ONCE to commit
-     * locals AND the freshly staged ghosts together. */
     ghosts_count();
-    /* Rebuild the store rows NOW: resort staged locals and ghosts_count marked
-     * the store dirty (staged ghost slots); a dirty store forces the ghost
-     * update below onto the slow per-field accessor path (measured +49% in this
-     * slot on lj-4rank). After this single rebuild, locals and freshly created
-     * ghosts are all attached and the update writes their state straight into
-     * the columns by row. */
+    /* A dirty store would force ghosts_update onto the slow path. */
     ensure_particle_store_synchronized();
     ghosts_update(data_parts);
 
-    /* Index the ghosts now that ghosts_update has filled their id columns (the
-     * rebuild inside ensure_particle_store_synchronized indexed only locals,
-     * whose ids were valid; freshly created ghost rows carried a default id
-     * until this update). Records the store row for each ghost whose id is not
-     * already owned by a local. */
+    /* Add the ghost particles to the index if we don't already
+     * have them. */
     index_ghost_particles();
 
     /* Particles are now sorted */

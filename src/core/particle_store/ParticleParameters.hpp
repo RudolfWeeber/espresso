@@ -23,11 +23,6 @@
  * @file
  * @brief Cold per-particle parameter PODs stored in @ref ParticleStore host
  * sidecars.
- *
- * These structs live in this shared header so both @ref ParticleStore (which
- * owns the sidecar @c std::vector storage) and @ref Particle can name the
- * complete type. Their @c serialize members define the checkpoint / inter-rank
- * wire format.
  */
 
 #include <config/config.hpp>

@@ -25,35 +25,18 @@
 #include <iterator>
 
 /**
- * @brief Lightweight view over a @ref Cell's contiguous store-row range.
+ * @brief View over the contiguous store-row range of a @ref Cell.
  *
- * A @ref Cell's committed particles occupy a CONTIGUOUS range
- * @c [offset, offset+count) of the @ref ParticleStore, established by the
- * permutation rebuild (counting sort by cell). @ref Cell::rows() hands out a
- * @c CellRowSpan over that range, backed by pure arithmetic.
- *
- * MID-EPOCH REMOVAL: a range cannot swap-remove, so a row dropped between
- * rebuilds
- * (@ref CellParticleStorage::drop_row) is marked PENDING-REMOVED on the store
- * (@ref ParticleStore::mark_pending_removal). The LIVE surface of this span --
- * @ref begin / @ref end / @ref size / @ref empty -- skips such rows, so a
- * removed particle is invisible to iteration and id-resolution immediately, and
- * the next rebuild resolves it by not carrying the row into the new generation.
- * @ref offset / @ref count expose the RAW (removal-agnostic) range for the
- * removal-free contexts (the resort mutation loops, which iterate raw positions
- * and mark rows pending, and the hot physics loops, which never run mid-removal
- * so the raw range equals the live range there).
- *
- * Identity histories are removal-free, so the live and raw views coincide on
- * the identity path.
+ * Rows dropped between store rebuilds are marked pending-removed on the
+ * store. @ref begin, @ref end, @ref size and @ref empty skip them;
+ * @ref offset and @ref count give the raw range.
  */
 class CellRowSpan {
   std::size_t m_offset;
   std::size_t m_count;
   ParticleStore const *m_store;
 
-  // The next raw row at or after `raw` that is not pending-removed, clamped to
-  // the range end (offset + count) when none remains.
+  // First row at or after `raw` that is not pending-removed, or the range end.
   std::size_t skip_removed(std::size_t raw) const {
     auto const end = m_offset + m_count;
     while (raw < end and m_store != nullptr and
@@ -64,9 +47,7 @@ class CellRowSpan {
   }
 
 public:
-  /** @brief Forward iterator over the LIVE rows (skips pending-removed). Yields
-   *  the store row index (@c int) for each surviving row, in ascending order.
-   */
+  /** @brief Forward iterator over the rows not pending removal. */
   class const_iterator {
     std::size_t m_raw;
     CellRowSpan const *m_span;
@@ -103,15 +84,15 @@ public:
   CellRowSpan(std::size_t offset, std::size_t count, ParticleStore const *store)
       : m_offset(offset), m_count(count), m_store(store) {}
 
-  /** @brief Raw range start (removal-agnostic). */
+  /** @brief Raw range start. */
   std::size_t offset() const { return m_offset; }
-  /** @brief Raw committed row count (removal-agnostic). */
+  /** @brief Raw row count, including pending-removed rows. */
   std::size_t count() const { return m_count; }
 
   const_iterator begin() const { return {skip_removed(m_offset), this}; }
   const_iterator end() const { return {m_offset + m_count, this}; }
 
-  /** @brief Number of LIVE rows (raw count minus pending-removed). */
+  /** @brief Number of rows not pending removal. */
   std::size_t size() const {
     if (m_store == nullptr) {
       return m_count;

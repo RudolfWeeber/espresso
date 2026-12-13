@@ -32,13 +32,7 @@
 
 #include <cmath>
 
-// The Brownian sub-kernels are templated on a "particle-like" accessor type.
-// Callers may pass a Particle view or a BrownianRowView adapter that reads
-// the store columns via hoisted *_view() handles by row and exposes the SAME
-// accessor names. The frame-conversion and local_rotate_particle_body calls
-// use the value-parameter (quaternion / rotation-byte) overloads so the body
-// compiles against either type. The RNG key uses the particle id as the Philox
-// key1, so the per-particle noise stream is independent of iteration order.
+// The kernels take a Particle view or a BrownianRowView.
 
 /** Determine position: viscous drag driven by conservative forces.
  *  From eq. (14.39) in @cite schlick10a.
@@ -53,7 +47,7 @@ inline Utils::Vector3d bd_drag(Thermostat::GammaType const &brownian_gamma,
   Thermostat::GammaType gamma;
 
 #ifdef ESPRESSO_THERMOSTAT_PER_PARTICLE
-  auto const p_gamma = p.gamma(); // hoist: read the store column once
+  auto const p_gamma = p.gamma();
   if (p_gamma >= Thermostat::GammaType{}) {
     gamma = p_gamma;
   } else
@@ -111,7 +105,7 @@ inline Utils::Vector3d bd_drag_vel(Thermostat::GammaType const &brownian_gamma,
   Thermostat::GammaType gamma;
 
 #ifdef ESPRESSO_THERMOSTAT_PER_PARTICLE
-  auto const p_gamma = p.gamma(); // hoist: read the store column once
+  auto const p_gamma = p.gamma();
   if (p_gamma >= Thermostat::GammaType{}) {
     gamma = p_gamma;
   } else
@@ -172,7 +166,7 @@ inline Utils::Vector3d bd_random_walk(BrownianThermostat const &brownian,
   Thermostat::GammaType sigma_pos = brownian.sigma_pos;
 #ifdef ESPRESSO_THERMOSTAT_PER_PARTICLE
   // override default if particle-specific gamma
-  auto const p_gamma = p.gamma(); // hoist: read the store column once
+  auto const p_gamma = p.gamma();
   if (p_gamma >= Thermostat::GammaType{}) {
     if (kT > 0.0) {
       sigma_pos = BrownianThermostat::sigma(kT, p_gamma);
@@ -240,7 +234,7 @@ inline Utils::Vector3d bd_random_walk_vel(BrownianThermostat const &brownian,
   auto const noise = Random::noise_gaussian<RNGSalt::BROWNIAN_INC>(
       brownian.rng_counter(), brownian.rng_seed(), p.id());
   Utils::Vector3d velocity = {};
-  auto const sqrt_mass = sqrt(p.mass()); // hoist: read mass once, sqrt once
+  auto const sqrt_mass = sqrt(p.mass());
   for (unsigned int j = 0; j < 3; j++) {
     if (!p.is_fixed_along(j)) {
       // Random (heat) velocity. See eq. (10.2.16) taking into account eq.
@@ -271,10 +265,6 @@ bd_drag_rot(Thermostat::GammaType const &brownian_gamma_rotation,
   Thermostat::GammaType gamma;
 
 #ifdef ESPRESSO_THERMOSTAT_PER_PARTICLE
-  // gamma_rot() returns a value/proxy (not an lvalue reference) on this
-  // non-const particle once the friction coefficient moves into the
-  // ParticleStore columns; bind by value so the vector comparison below does
-  // not try to deduce its type from a proxy.
   Thermostat::GammaType const p_gamma_rot = p.gamma_rot();
   if (p_gamma_rot >= Thermostat::GammaType{}) {
     gamma = p_gamma_rot;
@@ -318,7 +308,7 @@ bd_drag_vel_rot(Thermostat::GammaType const &brownian_gamma_rotation,
   Thermostat::GammaType gamma;
 
 #ifdef ESPRESSO_THERMOSTAT_PER_PARTICLE
-  auto const p_gamma_rot = p.gamma_rot(); // hoist: read the store column once
+  auto const p_gamma_rot = p.gamma_rot();
   if (p_gamma_rot >= Thermostat::GammaType{}) {
     gamma = p_gamma_rot;
   } else
@@ -355,11 +345,7 @@ bd_random_walk_rot(BrownianThermostat const &brownian, ParticleLike const &p,
 
   Thermostat::GammaType sigma_pos = brownian.sigma_pos_rotation;
 #ifdef ESPRESSO_THERMOSTAT_PER_PARTICLE
-  // override default if particle-specific gamma. gamma_rot() returns a
-  // value/proxy (not an lvalue reference) once the friction coefficient lives
-  // in the ParticleStore columns; hoist it into one local so the guard and the
-  // sigma() call read a single consistent value (and materialize the proxy
-  // once).
+  // override default if particle-specific gamma
   Thermostat::GammaType const p_gamma_rot = p.gamma_rot();
   if (p_gamma_rot >= Thermostat::GammaType{}) {
     if (kT > 0.) {
@@ -411,7 +397,7 @@ bd_random_walk_vel_rot(BrownianThermostat const &brownian,
   Utils::Vector3d domega{};
   auto const noise = Random::noise_gaussian<RNGSalt::BROWNIAN_ROT_WALK>(
       brownian.rng_counter(), brownian.rng_seed(), p.id());
-  auto const rinertia = p.rinertia(); // hoist: read the store column once
+  auto const rinertia = p.rinertia();
   for (unsigned int j = 0; j < 3; j++) {
     if (p.can_rotate_around(j)) {
       domega[j] = sigma_vel * noise[j] / sqrt(rinertia[j]);

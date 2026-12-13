@@ -33,19 +33,13 @@
 #include <span>
 #include <vector>
 
-// Per-field migration pack. The covered field set is the canonical
-// ParticleStore field list (see the sync note above ParticleStore::assign_row),
-// minus the RATTLE correction (per-iteration scratch, recomputed
-// post-migration) and minus the ghost flag (migrating particles are never
-// ghosts). Any field added to assign_row/copy_row must be added to BOTH the
-// writer (append_row_*) and the reader (read_row_*) below, and to
-// fixed_size_per_row(); the maximal-population round-trip unit test enforces
-// this.
+// Fields added to ParticleStore::assign_row must be added to the writer
+// (append_row_*), the reader (read_row_*) and fixed_size_per_row().
 
 namespace MigrationPack {
 namespace {
 
-// -- native-endian POD memcpy cursors (mirror the ghost wire practice) --------
+// -- native-endian POD memcpy cursors -----------------------------------------
 
 class WriteCursor {
   char *m_at;
@@ -57,9 +51,7 @@ public:
     m_at += sizeof(T);
   }
   void put_bytes(void const *src, std::size_t bytes) {
-    // A zero-length ragged run (e.g. a particle with no bonds/exclusions) has a
-    // null data() pointer; memcpy declares both operands nonnull, so calling it
-    // with (dst, nullptr, 0) is UB even though it copies nothing (trips UBSan).
+    // An empty run has a null data(); memcpy with nullptr is UB.
     if (bytes != 0u) {
       std::memcpy(m_at, src, bytes);
       m_at += bytes;
@@ -80,8 +72,7 @@ public:
     return value;
   }
   void get_bytes(void *dst, std::size_t bytes) {
-    // See WriteCursor::put_bytes: a zero-length run has a null data() pointer,
-    // and memcpy(dst, src, 0) with a null operand is UB (trips UBSan).
+    // An empty run has a null data(); memcpy with nullptr is UB.
     if (bytes != 0u) {
       std::memcpy(dst, m_at, bytes);
       m_at += bytes;
@@ -226,11 +217,11 @@ std::size_t fixed_size_per_row() {
   return size;
 }
 
-// -- fixed-width legs, grouped like the GHOSTTRANS groups ---------------------
+// -- fixed-width legs ---------------------------------------------------------
 
 void append_row_fixed(WriteCursor &cursor, ParticleStore const &store,
                       int const row) {
-  // POSITION leg (+ the three migration-only fields).
+  // POSITION leg.
   put_vector(cursor, store.position_value(row));
   put_ivector(cursor, store.image_box_value(row));
 #ifdef ESPRESSO_ROTATION
@@ -403,7 +394,7 @@ void read_row_fixed(ReadCursor &cursor, ParticleStore &store, int const row) {
 #endif
 }
 
-// -- ragged legs (length-prefixed, like the ghost bond buffer) ----------------
+// -- ragged legs (length-prefixed) --------------------------------------------
 
 std::size_t bonds_run_size(ParticleStore const &store, int const row) {
   return sizeof(LengthType) +
@@ -446,9 +437,7 @@ void read_row_exclusions(ReadCursor &cursor, ParticleStore &store,
 } // namespace
 
 std::size_t packed_size(ParticleStore const &store, std::span<int const> rows) {
-  // Fixed part: the row-count header (u64) + the constant-per-row fixed legs.
-  // The header carries no per-row id list (the id is re-read from the PROPRTS
-  // leg on unpack), so the header is just the count.
+  // Header and fixed legs.
   std::size_t size = sizeof(LengthType) + rows.size() * fixed_size_per_row();
   // Ragged actuals.
   for (auto const row : rows) {
@@ -468,11 +457,10 @@ void pack_rows(ParticleStore const &store, std::span<int const> rows,
   buffer.resize(total);
   WriteCursor cursor{buffer};
 
-  // Header: row count only (the per-row id is carried in the PROPRTS leg and
-  // re-read on unpack, so no separate id list is packed).
+  // Header: row count.
   cursor.put(static_cast<LengthType>(rows.size()));
 
-  // Fixed-width legs, one contiguous block per row.
+  // Fixed-width legs, row by row.
   for (auto const row : rows) {
     append_row_fixed(cursor, store, row);
   }
@@ -494,10 +482,7 @@ std::size_t unpack_rows(ParticleStore &store, int const first_row,
                         std::vector<char> const &buffer) {
   ReadCursor cursor{buffer};
 
-  // Header: row count. The receiver peeks this same u64 to reserve the target
-  // rows before unpacking (see RegularDecomposition::exchange_neighbors); the
-  // per-row id is re-read from the PROPRTS leg below, so no separate id list
-  // travels in the header.
+  // Header: row count, also peeked by the receiver to reserve rows.
   auto const count = static_cast<std::size_t>(cursor.get<LengthType>());
 
   for (std::size_t i = 0u; i < count; ++i) {

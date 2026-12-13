@@ -439,11 +439,8 @@ void mpi_mpiio_common_read(const std::string &prefix, unsigned fields,
   auto const [pref, nlocalpart] =
       read_prefs(prefix + ".pref", rank, size, nglobalpart);
 
-  // Build the read particles into a LOCAL, independent ParticleStore (one row
-  // per particle, seeded to defaults), write fields through views, then hand
-  // each view to add_particle (which stages/copies the row into the cell
-  // store). The local store stays alive until every add commits, then its
-  // columns are released.
+  // Build the particles in a local store; it must stay alive until every
+  // add_particle call has copied its row.
   ParticleStore io_store{};
   io_store.begin_rebuild(nlocalpart, 0u);
   io_store.finish_rebuild();
@@ -476,8 +473,6 @@ void mpi_mpiio_common_read(const std::string &prefix, unsigned fields,
                              3ul * pref, MPI_DOUBLE);
 
     for (auto &p : particles) {
-      // position lives in the ParticleStore columns (component-major); write
-      // through the proxy via a plain vector rather than a raw iterator.
       p.pos() = Utils::Vector3d{pos_it[0], pos_it[1], pos_it[2]};
       pos_it += 3u;
     }
@@ -538,8 +533,6 @@ void mpi_mpiio_common_read(const std::string &prefix, unsigned fields,
   for (auto &p : particles) {
     cell_structure.add_particle(std::move(p));
   }
-  // The io_store's rows have been copied into the cell store; release its
-  // Kokkos columns (while the runtime is still alive).
   io_store.release_columns();
 }
 } // namespace Mpiio

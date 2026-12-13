@@ -149,31 +149,17 @@ void HybridDecomposition::resort(bool global,
                                  std::vector<ParticleChange> &diff) {
   ParticleList displaced_parts;
 
-  /* Check for n_square type particles in regular decomposition. Iterate
-   * committed rows by raw position and, for a misplaced particle, copy its live
-   * row into the shared staging store (stage_row), mark the source row
-   * pending-removed via drop_row (no swap-with-back; the raw index stays valid
-   * so we advance unconditionally), and stage a reference to the staging row in
-   * the target child cell (insert_staged_row). The next store rebuild --
-   * triggered by m_commit_store below, BEFORE the child resorts -- emits
-   * surviving rows then staged rows in permutation order, drops pending-removed
-   * rows, and resets the staging store. */
+  /* Check for n_square type particles in regular decomposition */
   assert(m_migration_staging && "migration staging store not installed");
   auto &staging = *m_migration_staging.store;
   for (auto &cell_rd : m_regular_decomposition.local_cells()) {
     auto &store = cell_rd->store();
-    // Iterate committed rows by RAW position: drop_row marks the row
-    // pending-removed (no swap-with-back), so advance unconditionally.
+    // drop_row keeps the row in place: advance unconditionally.
     auto const rd_offset = cell_rd->offset();
     auto const rd_count = cell_rd->count();
     for (std::size_t index = 0u; index < rd_count; ++index) {
       auto const live_row = static_cast<int>(rd_offset + index);
-      /* Skip a row a prior pass already dropped (marked pending-removed by
-       * drop_row). The n_square-scan loop below is nested in this regular-cell
-       * loop, so it re-scans every n_square cell once per regular cell; a row
-       * already migrated in an earlier pass is invisible to live iteration and
-       * must not be re-staged, or it would be duplicated once per outer pass.
-       */
+      /* Skip dropped rows, otherwise they would be staged twice. */
       if (store.is_pending_removal(live_row)) {
         continue;
       }
@@ -199,18 +185,13 @@ void HybridDecomposition::resort(bool global,
     /* Now check for regular decomposition type particles in n_square */
     for (auto &cell_ns : m_n_square.local_cells()) {
       auto &store = cell_ns->store();
-      // Iterate committed rows by RAW position: drop_row marks the row
-      // pending-removed (no swap-with-back), so advance unconditionally.
+      // drop_row keeps the row in place: advance unconditionally.
       auto const ns_offset = cell_ns->offset();
       auto const ns_count = cell_ns->count();
       for (std::size_t index = 0u; index < ns_count; ++index) {
         auto const live_row = static_cast<int>(ns_offset + index);
-        /* Skip a row a prior pass already dropped (marked pending-removed by
-         * drop_row). This loop is re-entered once per regular cell (it is
-         * nested in the regular-cell loop above), so an rd-type particle
-         * already migrated out of this n_square cell in an earlier pass is
-         * invisible to live iteration and must not be re-staged, or it would be
-         * duplicated once per outer pass. */
+        /* This loop runs once per regular cell: skip dropped rows, otherwise
+         * they would be staged again. */
         if (store.is_pending_removal(live_row)) {
           continue;
         }
@@ -226,8 +207,7 @@ void HybridDecomposition::resort(bool global,
         diff.emplace_back(ModifiedList{*cell_ns});
         diff.emplace_back(RemovedParticle{staging.id(staging_row)});
 
-        /* ... and insert in regular decomposition. The home cell is decided
-         * from the staged row's position (read through a view over it). */
+        /* ... and insert in regular decomposition */
         auto const target_cell =
             particle_to_cell(staging.make_view(staging_row));
         /* if particle belongs to this node insert it into correct cell */
@@ -247,13 +227,7 @@ void HybridDecomposition::resort(bool global,
     }
   }
 
-  /* The type-based moves above staged staging-row references into their target
-   * child cells (insert_staged_row). Commit now so the child resorts below
-   * iterate the correct committed cell contents -- otherwise a particle moved
-   * into a cell would be invisible to that cell's own resort, changing the
-   * final placement/order. The commit copies each staged row into a committed
-   * row and resets the shared staging store, so the child resorts start with a
-   * clean staging store. */
+  /* Commit the moved particles, so that the child resorts see them. */
   if (m_commit_store) {
     m_commit_store();
   }
@@ -262,11 +236,7 @@ void HybridDecomposition::resort(bool global,
   m_regular_decomposition.resort(global, diff);
   m_n_square.resort(global, diff);
 
-  /* The child resorts staged migrated/new particles into cells but did not
-   * commit them to store rows. Commit now so the internal ghost communications
-   * below see committed rows/columns (the PARTNUM step still uses
-   * Cell::size() = rows+staged for downstream ghost layers, but the DATA step
-   * reads committed views). */
+  /* The ghost communications below need committed rows. */
   if (m_commit_store) {
     m_commit_store();
   }
@@ -274,7 +244,7 @@ void HybridDecomposition::resort(bool global,
   GhostComm::halo_exchange(
       m_halo_plan, m_box, GHOSTTRANS_PARTNUM,
       {GhostComm::Direction::Push, GhostComm::Combine::Overwrite});
-  /* Committing the just-staged ghosts before the DATA transfer, same reason. */
+  /* Commit the staged ghosts before the data transfer. */
   if (m_commit_store) {
     m_commit_store();
   }

@@ -52,8 +52,7 @@ public:
         m_outer_normal_force{}, m_system{} {}
 
   ~ShapeBasedConstraint() override {
-    // Release part_rep's ParticleStore columns while Kokkos is still alive
-    // (see the equivalent handling in ~CellStructure). No-op if never attached.
+    // Release the store while Kokkos is still alive.
     m_part_rep_store.release_columns();
   }
 
@@ -92,9 +91,6 @@ public:
     ensure_part_rep_attached();
     return part_rep.type();
   }
-  // v() returns a write-through proxy (not an lvalue reference) once velocity
-  // moves into the ParticleStore columns, so expose value get/set instead of a
-  // bound reference (mirrors the ParticleHandle proxy accessors).
   Utils::Vector3d velocity() const {
     ensure_part_rep_attached();
     return part_rep.v();
@@ -114,29 +110,14 @@ public:
 
 private:
   /** @brief Attach @c part_rep to its single-row store on first use.
-   *  A @ref Particle is a view -- EVERY accessor reads the store column, so
-   *  @c part_rep must be bound before its type/velocity/force is touched.
-   *  Idempotent. Attached lazily (not in the constructor) because Kokkos may
-   *  not be initialized then; every entry point that touches @c part_rep
-   *  (set_type/type/velocity/get_ia_param/force/add_energy) calls this first,
-   *  and all of them run after the System (hence Kokkos) exists. The mutated
-   *  members are @c mutable so the const accessors can attach. Defined in the
-   *  .cpp (needs @c ::kokkos_handle from communication.hpp). */
+   *  Must be called before any access to @c part_rep. Not done in the
+   *  constructor because Kokkos may not be initialized yet. */
   void ensure_part_rep_attached() const;
 
   mutable Particle part_rep;
-  /** Standalone store backing @c part_rep's columns.
-   *  @c part_rep is a representative wall particle owned by the constraint,
-   *  not by any cell structure, so it needs its own single-row store for the
-   *  view accessors to work. Attached lazily by @c ensure_part_rep_attached.
-   */
+  /** Single-row store backing @c part_rep. */
   mutable ParticleStore m_part_rep_store;
-  /** Co-ownership of the Kokkos runtime (mirrors @ref CellStructure's
-   *  @c m_kokkos_handle). @c m_part_rep_store holds Kokkos Views that must be
-   *  destroyed before @c Kokkos::finalize(); if this constraint outlives the
-   *  last CellStructure, holding a handle keeps the runtime alive until the
-   *  destructor releases the columns. Captured in @c ensure_part_rep_attached,
-   *  where Kokkos is guaranteed initialized. */
+  /** Keeps Kokkos alive until @c m_part_rep_store is released. */
   mutable std::shared_ptr<KokkosHandle> m_kokkos_handle;
   std::shared_ptr<Shapes::Shape> m_shape;
   bool m_penetrable;

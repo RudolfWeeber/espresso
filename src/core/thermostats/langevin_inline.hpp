@@ -32,17 +32,8 @@
 #include <utils/attributes.hpp>
 #include <utils/matrix.hpp>
 
-// The Langevin friction kernels have column-kernel overloads (below) that read
-// the velocity / angular-velocity / id (+ gamma, quaternion) columns via
-// hoisted *_view() handles indexed by row. The RNG key uses the id column as
-// the Philox key1, so the per-particle noise stream is bitwise identical
-// regardless of iteration order. The Particle-view overloads are retained for
-// non-hot / unit-test callers.
-
-// Force-inline the Langevin friction kernels: friction_thermo_langevin must
-// stay within gcc's inline budget for the init_forces_and_thermostat lambda
-// (forces.cpp) to avoid an out-of-line call overhead. See
-// src/utils/include/utils/attributes.hpp for the macro definition.
+// The kernels are force-inlined: gcc's inline budget would otherwise leave
+// friction_thermo_langevin out of line in init_forces_and_thermostat.
 
 /** Langevin thermostat for particle translational velocities.
  *  @param[in]     langevin       Parameters
@@ -114,10 +105,7 @@ friction_thermo_langevin_rotation(LangevinThermostat const &langevin,
 }
 #endif // ESPRESSO_ROTATION
 
-// -- column-kernel overloads ----------------------------------------------
-// Same arithmetic as the Particle-view overloads above; velocity / omega / id
-// (+ gamma, quaternion) are read from hoisted *_view() handles by row. The RNG
-// key uses id_view(row) as the Philox key1.
+// Overloads reading the store columns by row; same arithmetic as above.
 
 /** Langevin thermostat for particle translational velocities (column form). */
 template <class VelView, class IdView

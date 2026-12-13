@@ -51,10 +51,7 @@ void GpuParticleData::enable_particle_transfer() {
 
 void GpuParticleData::copy_particles_to_device() {
   auto const &cell_structure = *System::get_system().cell_structure;
-  // On a single rank the store is the whole system (no cross-rank gather), so
-  // the per-field SoA staging fast path can bypass the AoS pack + device AoS
-  // buffer + split kernel. The multi-rank head-node MPI gather path is
-  // unchanged.
+  // A single rank can skip the MPI gather and use the SoA fast path.
   auto const single_rank = ::comm_cart.size() == 1;
   copy_particles_to_device(cell_structure.local_particles(), ::this_node,
                            single_rank);
@@ -110,13 +107,8 @@ void GpuParticleData::pack_particles_soa(
     [[maybe_unused]] std::span<float> charges,
     [[maybe_unused]] std::span<float> dipoles) const {
   auto const &box = *System::get_system().box_geo;
-  // Bit-identity contract with pack_particles + split_particle_struct: for
-  // every field, compute the SAME double value and apply the SAME
-  // static_cast<float> (Utils::Vector3f's conversion is componentwise
-  // static_cast<float>), writing it into the SAME per-field SoA slot the split
-  // kernels produce (particle-major float3 for pos/dip, one float per particle
-  // for q), in local_particles() iteration order. Empty spans = disabled
-  // property (skipped). See split_kernel_r / _rq / _q / _dip in the .cu file.
+  // Must stay bit-identical to pack_particles + the split kernels in the .cu
+  // file: same values, same float casts, same order.
   std::size_t i = 0u;
   for (auto const &p : particles) {
     if (not positions.empty()) {

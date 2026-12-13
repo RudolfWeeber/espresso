@@ -32,20 +32,14 @@
  * particle range on the head node.
  * This implementation fetches all particles to the head node on creation.
  *
- * The cached particles are @c Particle VIEWS over an OWNED @ref ParticleStore
- * (@c m_store), not aliases of the shared fetch-cache views. Each fetched
- * particle's row is copied (@ref ParticleStore::copy_row) into a fresh row of
- * this store; the position is then unfolded IN THIS STORE
- * (@c p.pos() += image_shift). This makes the config self-contained and
- * independent of the fetch cache: a view copied by value would alias the
- * fetch-cache store row (invalidated on cache eviction) and the
- * pos()/image_box() writeback would corrupt the shared cache.
+ * The particles are copied into an owned store, because views into the
+ * fetch cache are invalidated on eviction and unfolding the positions there
+ * would corrupt the cache.
  */
 class PartCfg {
-  /** Owned backing store for the cached rows (independent of the fetch cache).
-   */
+  /** Owned store backing @c m_parts. */
   ParticleStore m_store;
-  /** Views over @c m_store rows, one per particle in id order. */
+  /** The particle data */
   std::vector<Particle> m_parts;
   BoxGeometry const &m_box_geo;
 
@@ -56,9 +50,7 @@ public:
     update();
   }
 
-  /** Release the owned store's Kokkos columns while Kokkos is still alive
-   *  (PartCfg is a short-lived analysis local, always destroyed during normal
-   *  operation, but release explicitly for lock-step with the other stores). */
+  /** Release the store while Kokkos is still alive. */
   ~PartCfg() { m_store.release_columns(); }
 
   PartCfg(PartCfg const &) = delete;

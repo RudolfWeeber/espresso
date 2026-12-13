@@ -156,8 +156,7 @@ struct ForcesKernel {
   ESPRESSO_ATTR_ALWAYS_INLINE inline void operator()(std::size_t i,
                                                      std::size_t j) const {
 
-    // Translate pack indices to ParticleStore rows once; every
-    // position/image/director read below indexes the store columns by row.
+    // Store-aliased columns are indexed by store row.
     auto const row_i = aosoa.row(i);
     auto const row_j = aosoa.row(j);
 
@@ -174,8 +173,7 @@ struct ForcesKernel {
     if (dist_sq > system_max_cutoff_sq)
       return;
     auto const dist = std::sqrt(dist_sq);
-    // type is pack-owned and read PACK-INDEXED (i/j), contiguous, not
-    // translated to store rows.
+    // type is pack-owned and indexed by pack index
     auto const &ia_params =
         nonbonded_ias.get_ia_param(aosoa.type(i), aosoa.type(j));
 
@@ -292,10 +290,7 @@ struct ForcesKernel {
 
 #ifdef ESPRESSO_DIPOLES
     if (dipoles_kernel != nullptr) {
-      // dipm is read from the pack-owned pair_dipm column PACK-INDEXED
-      // (refreshed this step because a dipolar solver is active whenever
-      // dipoles_kernel != nullptr); the director stays store-derived and
-      // indexed by store row.
+      // pair_dipm is refreshed whenever a dipolar solver is active.
       auto const d1d2 = aosoa.pair_dipm(i) * aosoa.pair_dipm(j);
       if (d1d2 != 0.) {
         auto const dir1 = aosoa.get_vector_at(aosoa.director, row_i);

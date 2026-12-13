@@ -17,14 +17,12 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-// Tests for the range-collapsed cell iteration surface: a Cell holds a
-// contiguous (offset, count) store-row range (CellRowSpan), and
-// RowParticleRange yields Particle views over it -- skipping rows marked
-// pending-removed on the store. All are standalone (no MPI, no decomposition):
-// a ParticleStore is built by hand and a Cell's range is set the way
-// ensure_particle_store_synchronized's write-back does, so the tests pin the
-// machinery's contract without the integration path (which the physics ctest
-// battery exercises end-to-end under ADDITIONAL_CHECKS).
+// Tests for range-collapsed cell iteration: a Cell holds a contiguous
+// (offset, count) store-row range (CellRowSpan), and RowParticleRange yields
+// Particle views over it, skipping rows marked pending-removed. The tests are
+// standalone (no MPI, no decomposition): a ParticleStore is built by hand and
+// a Cell's range is set as ensure_particle_store_synchronized's write-back
+// does.
 
 #define BOOST_TEST_MODULE RowParticleRange test
 #define BOOST_TEST_DYN_LINK
@@ -51,9 +49,8 @@ struct GlobalConfig {
 BOOST_TEST_GLOBAL_CONFIGURATION(GlobalConfig);
 
 namespace {
-// Build a store with `n` rows and set row r's id to `first_id + r`. The seed
-// particles must be kept alive by the caller (they back the store columns);
-// the caller only needs the store afterwards.
+// Build a store with `n` rows and set row r's id to `first_id + r`. The caller
+// keeps the seed particles alive.
 void build_store(ParticleStore &store, std::vector<Particle> &seeds,
                  std::size_t n_local, std::size_t n_ghost, int first_id) {
   auto const n = n_local + n_ghost;
@@ -71,9 +68,8 @@ void build_store(ParticleStore &store, std::vector<Particle> &seeds,
   }
 }
 
-// Wire a cell to the store and give it the contiguous store-row range
-// [offset, offset+count), the way ensure_particle_store_synchronized's
-// (offset, count) write-back does.
+// Wire a cell to the store and give it the store-row range [offset,
+// offset+count).
 void fill_cell(Cell &cell, ParticleStore &store, std::size_t offset,
                std::size_t count) {
   cell.set_store(store);
@@ -81,9 +77,7 @@ void fill_cell(Cell &cell, ParticleStore &store, std::size_t offset,
 }
 } // namespace
 
-// The cell's committed range records the exact store rows, in ascending order.
-// Mirrors the ensure_particle_store_synchronized write-back for a "local" and a
-// "ghost" cell block.
+// The cell's committed range records the exact store rows in ascending order.
 BOOST_AUTO_TEST_CASE(cell_range_matches_store_order) {
   ParticleStore store{};
   std::vector<Particle> seeds;
@@ -116,8 +110,7 @@ BOOST_AUTO_TEST_CASE(cell_range_matches_store_order) {
   BOOST_CHECK_EQUAL(ghost_cell.count(), 2u);
 }
 
-// The range yields the cell's particles by ascending row, ids matching the
-// store, on a built (multi-particle) store.
+// The range yields the cell's particles by ascending row with the store's ids.
 BOOST_AUTO_TEST_CASE(row_range_multi) {
   ParticleStore store{};
   std::vector<Particle> seeds;
@@ -138,7 +131,7 @@ BOOST_AUTO_TEST_CASE(row_range_multi) {
   BOOST_CHECK_EQUAL(range_ids[3], 203);
 }
 
-// A SINGLE-row cell yields exactly one particle.
+// A single-row cell yields exactly one particle.
 BOOST_AUTO_TEST_CASE(row_range_single) {
   ParticleStore store{};
   std::vector<Particle> seeds;
@@ -156,7 +149,7 @@ BOOST_AUTO_TEST_CASE(row_range_single) {
   BOOST_CHECK_EQUAL(count, 1u);
 }
 
-// An EMPTY range yields an empty range (begin() == end()).
+// An empty range has begin() == end().
 BOOST_AUTO_TEST_CASE(row_range_empty) {
   ParticleStore store{};
   std::vector<Particle> seeds;
@@ -175,10 +168,8 @@ BOOST_AUTO_TEST_CASE(row_range_empty) {
   BOOST_CHECK_EQUAL(count, 0u);
 }
 
-// PENDING-REMOVAL visibility semantics: a row marked pending-removed is
-// invisible to iteration and to the live size, BEFORE any rebuild resolves it.
-// Marking the middle / first / last row each drops exactly that particle from
-// the range while the range keeps its store-row order for the survivors.
+// A row marked pending-removed is invisible to iteration and to the live size
+// before any rebuild; survivors keep their store-row order.
 BOOST_AUTO_TEST_CASE(row_range_skips_pending_removed) {
   ParticleStore store{};
   std::vector<Particle> seeds;
@@ -236,10 +227,8 @@ BOOST_AUTO_TEST_CASE(row_range_skips_pending_removed) {
   }
 }
 
-// LIFETIME CONTRACT: `Particle &p = *it` stays valid while the iterator lives
-// and is not incremented. Binding a reference to the view, then reading it
-// after other statements, must still refer to the same particle. This is the
-// pattern the bond handlers rely on (Particle &p2 = *ptr held across a call).
+// `Particle &p = *it` stays valid while the iterator lives and is not
+// incremented. The bond handlers rely on this.
 BOOST_AUTO_TEST_CASE(
     row_range_dereference_reference_stable_while_iterator_lives) {
   ParticleStore store{};
@@ -252,18 +241,16 @@ BOOST_AUTO_TEST_CASE(
   RowParticleRange range{cell.rows(), store};
   auto it = range.begin();
 
-  // Bind a reference to the current view and keep using it across other
-  // statements without re-dereferencing the iterator.
+  // Bind a reference to the current view and use it across other statements.
   Particle &p = *it;
   int const id_at_bind = p.id();
   BOOST_CHECK_EQUAL(id_at_bind, 300);
 
-  // Do unrelated work; the reference must remain valid and refer to the same
-  // particle (row 0), i.e. the referent was not a destroyed temporary.
+  // The reference must still refer to row 0.
   volatile int scratch = 0;
   for (int i = 0; i < 1000; ++i) {
-    // Note: not `scratch += i;` -- compound assignment to a volatile operand
-    // is deprecated in C++20 and rejected under -Werror by gcc-12.
+    // Not `scratch += i;`: compound assignment to a volatile is deprecated in
+    // C++20 and rejected under -Werror by gcc-12.
     scratch = scratch + i;
   }
   static_cast<void>(scratch);
@@ -275,9 +262,7 @@ BOOST_AUTO_TEST_CASE(
   p.pos() = Utils::Vector3d{1., 2., 3.};
   BOOST_CHECK_EQUAL(store.position_value(0)[1], 2.);
 
-  // After incrementing, the SAME iterator now names the next row; a fresh
-  // dereference reflects the advance (the cache is refreshed, per the
-  // documented contract that incrementing invalidates the previous referent).
+  // After incrementing, a fresh dereference names the next row.
   ++it;
   Particle &p_next = *it;
   BOOST_CHECK_EQUAL(p_next.id(), 301);

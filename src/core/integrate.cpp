@@ -407,18 +407,13 @@ static bool integrator_step_1(CellStructure &cell_structure,
 
   auto const &thermostat = *system.thermostat;
   auto const kT = thermostat.kT;
-  // Hoist the velocity-Verlet translation column-view handles ONCE outside the
-  // parallel_for (the handle copy here is fine; per-element view rebinding is
-  // not). The still-view-path operations (symplectic Euler, rotation,
-  // Brownian) rebind a Particle lazily inside their branches only.
+  // Hoist the column views out of the particle loop.
   auto &store = cell_structure.particle_store();
   auto vel_view = store.velocity_view();
   auto pos_view = store.position_view();
   auto force_view = store.force_view();
   auto id_view = store.id_view();
-  // Disabled-feature handles are typed zero-extent dummy views (correct column
-  // type, extent 0): they exist only to fix the shared kernel lambda signature
-  // and are never indexed on a compiled-out path. See ParticleStore::dummy_*.
+  // Disabled features use empty dummy views that are never indexed.
 #ifdef ESPRESSO_MASS
   auto mass_view = store.mass_view();
 #else
@@ -463,8 +458,6 @@ static bool integrator_step_1(CellStructure &cell_structure,
     if (p.is_virtual())
       return;
 #endif
-    // Read the propagation bitfield ONCE per particle; every mode query below
-    // reuses it instead of re-reading the ParticleStore propagation column.
     int const prop = p.propagation();
     if (propagation.integ_switch == INTEG_METHOD_SYMPLECTIC_EULER) {
       if (propagation.should_propagate_with(
@@ -486,9 +479,6 @@ static bool integrator_step_1(CellStructure &cell_structure,
         symplectic_euler_rotator_1(p, time_step);
 #endif
     } else {
-      // Fixed-coordinate bitfield / mass read ONCE per particle from the
-      // hoisted views (compile-time fallbacks when the feature is off, matching
-      // Particle::fixed_flags_byte() / Particle::mass()).
 #ifdef ESPRESSO_MASS
       double const mass = mass_view(row);
 #else
@@ -499,9 +489,6 @@ static bool integrator_step_1(CellStructure &cell_structure,
 #else
       auto const fixed = static_cast<std::uint8_t>(0u);
 #endif
-      // Resolve the momentum row bases ONCE (one pointer + stride each); the
-      // VV propagator then does stride-1 pointer arithmetic per axis. Cheaper
-      // than re-subscripting a 2D column view per component (perf-iterate).
       auto vel = store.velocity_reference(row);
       auto pos = store.position_reference(row);
       auto const force = store.force_reference(row);
@@ -587,12 +574,6 @@ static bool integrator_step_1(CellStructure &cell_structure,
  * constructed once, then handed to @c for_each_local_particle,
  * @c for_each_interior_particle, or @c for_each_boundary_particle.
  *
- * The per-particle scalar/rotation column-view handles are resolved ONCE here
- * (see integrator_step_1) and captured by the returned lambda, which then
- * indexes them by the particle's store row. The VV translation velocity/force
- * rows are resolved per row via velocity_reference/force_reference
- * (VectorReference), so no 2D velocity/force view handle is hoisted.
- *
  * NPT particles are intentionally absent: the NPT arm must run only on the
  * ineligible (full-reduce-then-step_2) path and is handled separately inside
  * @ref integrator_step_2.
@@ -615,9 +596,7 @@ static auto make_step2_particle_kernel(CellStructure &cell_structure,
 #ifdef ESPRESSO_ROTATIONAL_INERTIA
   auto rinertia_view = store.rinertia_view();
 #else
-  // Correct-typed zero-extent dummy: rinertia_view is never indexed when
-  // rotational inertia is off (the rotator kernels use {1,1,1}); see
-  // ParticleStore::dummy_vector_view.
+  // Never indexed without rotational inertia.
   auto rinertia_view = store.dummy_vector_view();
 #endif
 #endif
@@ -641,7 +620,6 @@ static auto make_step2_particle_kernel(CellStructure &cell_structure,
     if (p.is_virtual())
       return;
 #endif
-    // Read the propagation bitfield ONCE per particle (see integrator_step_1).
     int const prop = p.propagation();
     if (propagation.integ_switch == INTEG_METHOD_SYMPLECTIC_EULER) {
       if (propagation.should_propagate_with(
@@ -673,7 +651,6 @@ static auto make_step2_particle_kernel(CellStructure &cell_structure,
 #else
       auto const fixed = static_cast<std::uint8_t>(0u);
 #endif
-      // Resolve the momentum row bases ONCE (see integrator_step_1).
       auto vel = store.velocity_reference(row);
       auto const force = store.force_reference(row);
       if (propagation.should_propagate_with(
@@ -873,11 +850,8 @@ int System::System::integrate(int n_steps, int reuse_forces) {
         espresso_cali_integration_loop.iteration(step);
 #endif
 
-    // Ensure every local/ghost particle has a valid ParticleStore row before
-    // integrator_step_1 reads previous-step forces. Mid-step particle creation
-    // (collision handling, bond breakage) at the end of the previous iteration
-    // would otherwise leave new particles rowless. O(1) when the store is
-    // clean; rank-local.
+    // Particles created at the end of the previous step (collisions, bond
+    // breakage) need store rows before integrator_step_1 reads forces.
     cell_structure->ensure_particle_store_synchronized();
 
 #ifdef ESPRESSO_BOND_CONSTRAINT

@@ -112,8 +112,7 @@ Observable_stat const &System::calculate_energy() {
   };
   update_verlet_state(*this, inactive_cutoff);
 #ifdef ESPRESSO_ELECTROSTATICS
-  // Refresh the pack-owned charge column once, guarded by an active coulomb
-  // actor (the energy pair kernel reads it contiguously).
+  // The energy pair kernel reads the pack charges.
   if (coulomb.impl->solver) {
     refresh_pack_charges(*cell_structure);
   }
@@ -210,9 +209,7 @@ double System::particle_short_range_energy_contribution(int pid) {
   }
 
   auto ret = 0.0;
-  // get_local_particle returns a by-value view (optional). Name the outer view
-  // distinctly so it does not shadow the kernel's `p` parameter
-  // (-Werror=shadow=compatible-local, since both are Particle-typed).
+  // Not named `p`, to avoid shadowing the kernel's parameter.
   if (auto const target = cell_structure->get_local_particle(pid)) {
     auto const coulomb_kernel = coulomb.pair_energy_kernel();
     auto kernel = [&ret, this](Particle const &p, Particle const &p1,
@@ -236,14 +233,12 @@ std::optional<double> System::particle_bond_energy(int pid, int bond_id,
   if (cell_structure->get_resort_particles()) {
     cell_structure->update_ghosts_and_resort_particle(get_global_ghost_flags());
   }
-  // get_local_particle returns a by-value view (optional).
   auto const p = cell_structure->get_local_particle(pid);
   if (not p or p->is_ghost())
     return {}; // not available on this MPI rank or ghost
   auto const &iaparams = *bonded_ias->at(bond_id);
   try {
-    // resolve_bond_partners yields by-value views; calc_bonded_energy wants a
-    // span<Particle*>, so build a pointer span into the owned buffer.
+    // calc_bonded_energy takes pointers to the resolved partner views.
     auto resolved_partners = cell_structure->resolve_bond_partners(partners);
     boost::container::static_vector<Particle *, 4> partner_ptrs;
     for (auto &partner : resolved_partners) {

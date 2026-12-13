@@ -99,9 +99,7 @@ public:
                        BoxGeometry const &box_geo, LocalBox const &local_geo,
                        std::optional<std::pair<int, int>> fully_connected);
 
-  /** @brief Install the staging-store handle; see @ref MigrationStaging.
-   *  Set by @ref CellStructure. Also propagated to the child decompositions by
-   *  @ref HybridDecomposition. */
+  /** @brief Set the migration staging handle. */
   void set_migration_staging(MigrationStaging staging) {
     m_migration_staging = std::move(staging);
   }
@@ -161,15 +159,11 @@ private:
   /**
    * @brief Deliver received staging rows to local cells.
    *
-   * For each staging-store row index in @p src, checks whether the particle
-   * belongs to a local cell. If so, the staging row is staged into the target
-   * cell as a row reference (@ref CellParticleStorage::insert_staged_row); the
-   * next store rebuild copies it into a committed row, preserving the
-   * row-assignment order. Otherwise the staging-row index is kept in @p rest
-   * for the next exchange round. @p src is cleared.
+   * Stages the rows of @p src that belong to a local cell into that cell.
+   * The other rows are moved into @p rest.
    *
    * @param src Staging-row indices of received particles.
-   * @param rest Output list for left-over (undeliverable) staging rows.
+   * @param rest Output list for left-over staging rows.
    * @param modified_cells Local cells that were touched.
    */
   void move_if_local(std::vector<int> &src, std::vector<int> &rest,
@@ -178,12 +172,12 @@ private:
   /**
    * @brief Split staging-row indices by direction.
    *
-   * Routes each staging-row index in @p src into @p left or @p right depending
-   * on whether the particle (its position read from the staging store) belongs
-   * to the left or right side of the local node in direction @p dir. Rows that
-   * move in neither direction stay in @p src.
+   * Moves the rows from @p src into @p left
+   * or @p right depending on whether they belong
+   * to the left or right side of the local node
+   * in direction @p dir. Other rows stay in @p src.
    *
-   * @param src Staging-row indices to sort (mutated: routed rows removed).
+   * @param src Staging-row indices to sort.
    * @param left Rows that should go to the left neighbor.
    * @param right Rows that should go to the right neighbor.
    * @param dir Direction to consider.
@@ -239,6 +233,6 @@ private:
    */
   static constexpr int max_num_cells = 32768;
 
-  /** Staging-store handle for the per-field migration wire. */
+  /** Migration staging handle. */
   MigrationStaging m_migration_staging;
 };

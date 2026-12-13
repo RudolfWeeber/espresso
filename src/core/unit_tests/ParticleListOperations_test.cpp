@@ -17,12 +17,10 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-// Cells hold ParticleStore ROW indices + a staging buffer. A cell stages a
-// StagedParticle (a reference to a SOURCE-store row, or a fresh-default
-// marker). The CellParticleStorage choke points therefore operate on a Cell
-// (row-ref staging inserts, row drops, clear, ghost resize). These tests pin
-// that row/staging behaviour with a hand-built store and cell (no MPI /
-// decomposition).
+// A Cell holds ParticleStore row indices plus a staging buffer of
+// StagedParticle entries (a source-store row reference or a fresh-default
+// marker). These tests pin the CellParticleStorage row/staging operations with
+// a hand-built store and cell (no MPI, no decomposition).
 
 #define BOOST_TEST_MODULE ParticleListOperations test
 #define BOOST_TEST_DYN_LINK
@@ -47,10 +45,8 @@ struct GlobalConfig {
 BOOST_TEST_GLOBAL_CONFIGURATION(GlobalConfig);
 
 namespace {
-// A source store that outlives the commit, holding one seeded row per particle
-// a test wants to stage. Rows are handed out monotonically; each is seeded to
-// the new-particle defaults and its id set, so a committed copy_row preserves
-// it.
+// A source store that outlives the commit, with one row per particle to stage.
+// Each row is seeded to the new-particle defaults and its id set.
 struct SourceStore {
   ParticleStore store{};
   int next_row = 0;
@@ -70,13 +66,10 @@ struct SourceStore {
   }
 };
 
-// Commit a cell's staged rows into store rows, mirroring the staged loop of
-// CellStructure::ensure_particle_store_synchronized for a single-cell system
-// The surviving committed rows (the live range, skipping any pending-removed)
-// come first, then one committed row per staged entry (copied from its source
-// row via copy_row, or seeded to defaults for a fresh-default ghost). The
-// cell's committed range is written back as (0, count). The rebuild clears
-// the pending-removal mask for the new generation.
+// Commit a cell's staged rows into store rows, as the staged loop of
+// CellStructure::ensure_particle_store_synchronized does for a single cell.
+// Each staged entry becomes a row, copied via copy_row or seeded to defaults.
+// The cell's range is written back as (0, count).
 void commit(Cell &cell, ParticleStore &store) {
   // Snapshot the surviving live rows (skips pending-removed) before the swap.
   std::vector<int> survivors;
@@ -85,13 +78,8 @@ void commit(Cell &cell, ParticleStore &store) {
   }
   auto const n = survivors.size() + cell.staged().size();
   int row = 0;
-  // A survivor preserves its column data by copy_row within the (about-to-swap)
-  // store into a scratch source? For a single-cell test the simplest faithful
-  // model is: stage survivors into a source store first. But these tests only
-  // exercise staged inserts and drops, where survivors are re-committed via a
-  // fresh rebuild that seeds+copies from staging. To keep the helper minimal we
-  // rebuild from the staged entries only (the tests never mix survivors with a
-  // subsequent commit); assert that precondition.
+  // Survivors are not re-committed here; the tests never mix them with a
+  // commit.
   BOOST_REQUIRE(survivors.empty());
   store.mark_dirty();
   store.begin_rebuild(n, 0u);
@@ -116,17 +104,15 @@ BOOST_AUTO_TEST_CASE(insert_staged_row_stages_a_row_reference) {
 
   Cell cell;
   CellParticleStorage::insert_staged_row(cell, src.store, row);
-  // Not committed yet: no rows, one staged entry that references the source
-  // row.
+  // Not committed yet: no rows, one staged entry referencing the source row.
   BOOST_CHECK_EQUAL(cell.rows().size(), 0ul);
   BOOST_REQUIRE_EQUAL(cell.staged().size(), 1ul);
   BOOST_CHECK(cell.staged()[0].source_store == &src.store);
   BOOST_CHECK_EQUAL(cell.staged()[0].source_row, row);
 }
 
-// drop_row marks the RAW range position pending-removed (no swap-with-back).
-// The live range keeps its store-row ORDER for the survivors; a dropped row
-// is skipped by iteration immediately.
+// drop_row marks the raw range position pending-removed; survivors keep their
+// store-row order and iteration skips the dropped row.
 BOOST_AUTO_TEST_CASE(drop_row_marks_pending_and_preserves_order) {
   SourceStore src{3u};
   ParticleStore store{};
@@ -143,8 +129,7 @@ BOOST_AUTO_TEST_CASE(drop_row_marks_pending_and_preserves_order) {
   BOOST_REQUIRE_EQUAL(store.id(0), 1);
   BOOST_REQUIRE_EQUAL(store.id(2), 3);
 
-  // Drop the FIRST range position (row 0, id 1): the survivors keep their
-  // store-row order (rows 1, 2 -> ids 2, 3).
+  // Drop the first range position (row 0, id 1); rows 1, 2 (ids 2, 3) remain.
   CellParticleStorage::drop_row(cell, 0u);
   BOOST_CHECK_EQUAL(cell.rows().size(), 2ul);
   BOOST_CHECK(store.is_pending_removal(0));
@@ -190,7 +175,7 @@ BOOST_AUTO_TEST_CASE(resize_ghost_storage_stages_ghosts) {
   CellParticleStorage::insert_staged_row(cell, src.store,
                                          src.make_source_row(1));
   CellParticleStorage::resize_ghost_storage(cell, 3ul);
-  // Stages exactly `count` fresh-default ghost entries; drops any prior
+  // Stages exactly `count` fresh-default ghost entries, dropping any prior
   // content.
   BOOST_CHECK_EQUAL(cell.rows().size(), 0ul);
   BOOST_REQUIRE_EQUAL(cell.staged().size(), 3ul);

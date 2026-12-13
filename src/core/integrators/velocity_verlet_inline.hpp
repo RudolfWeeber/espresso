@@ -27,15 +27,8 @@
 
 #include <cstdint>
 
-// The velocity-Verlet translation steps take per-row VectorReference bundles
-// (one row-base pointer + stride, resolved ONCE per particle by the caller via
-// p.v()/p.pos()/p.force()) instead of a 2D column view subscripted per
-// component. This is the fastest access form: the inner axis loop is pure
-// stride-1 pointer arithmetic (vel[j] == base[j] on LayoutRight) with the row
-// base computed once, so the compiler does not re-derive row*stride per
-// component and does not keep three heavyweight 2D-view handles live across
-// the loop. Scalar fallbacks (mass 1.0, fixed byte 0u) are supplied by the
-// caller under the same ifdefs the Particle accessors used.
+// The translation steps take per-row VectorReference objects resolved once
+// per particle by the caller.
 
 /** Propagate the velocities and positions. Integration steps before force
  *  calculation of the Velocity Verlet integrator: <br> \f[ v(t+0.5 \Delta t) =
@@ -75,10 +68,7 @@ inline void velocity_verlet_propagator_2(VectorReference vel,
 }
 
 #ifdef ESPRESSO_ROTATION
-// The VV-rotation steps are column kernels (rotation.hpp). The caller
-// hoists the quaternion / angular-velocity / rinertia / torque / rotation view
-// handles ONCE and passes them + the store row; the kernels guard the
-// can_rotate() (rotation != 0) case per-row internally.
+// The rotation steps take hoisted column views and a store row.
 template <class QuatView, class OmegaView, class RinertiaView, class TorqueView,
           class RotationView>
 inline void velocity_verlet_rotator_1(QuatView const &quat_view,

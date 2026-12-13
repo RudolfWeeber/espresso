@@ -22,12 +22,8 @@
 /** @file
  *  Store-backed cells for the ghost-communication unit tests.
  *
- *  A @ref Cell owns a contiguous range of @ref ParticleStore rows rather than
- *  a particle container, so a test that wants "a cell holding N particles"
- *  needs a store to back it. This fixture builds one store whose rows are
- *  handed out to cells in declaration order: the first @c n_local cells get
- *  local rows, the rest get ghost rows, matching the layout that
- *  @c ensure_particle_store_synchronized produces.
+ *  One store backs all cells: the first @c n_local cells get local rows, the
+ *  rest get ghost rows, as @c ensure_particle_store_synchronized lays them out.
  */
 
 #include "Particle.hpp"
@@ -70,8 +66,7 @@ public:
     }
     m_store.finish_rebuild();
 
-    // Cells are laid out back to back, exactly as the permutation rebuild
-    // leaves them.
+    // Cells are laid out back to back, as the permutation rebuild leaves them.
     m_cells.resize(counts.size());
     std::size_t offset = 0u;
     for (std::size_t i = 0u; i < counts.size(); ++i) {

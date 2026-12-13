@@ -111,7 +111,6 @@ void AtomDecomposition::mark_cells() {
 void AtomDecomposition::resort(bool global_flag,
                                std::vector<ParticleChange> &diff) {
   auto &store = local().store();
-  // Fold positions of all committed rows (write-through views).
   for (auto &p : local().particles()) {
     Utils::Vector3d position = p.pos();
     Utils::Vector3i image_box = p.image_box();
@@ -127,26 +126,17 @@ void AtomDecomposition::resort(bool global_flag,
     return;
   }
 
-  // A mis-owned particle is copied out of the live store into a staging-store
-  // row (stage_row); its staging-row index goes into the target rank's per-rank
-  // bucket, which is then packed per-field (MigrationPack::pack_rows) and
-  // exchanged as a byte buffer via all_to_all.
   assert(m_migration_staging && "migration staging store not installed");
   auto &staging = *m_migration_staging.store;
 
-  // Sort displaced particles into per-rank staging-row buckets (iterate the
-  // committed rows by RAW position; drop_row marks the row pending-removed --
-  // the range keeps its order, no swap-with-back -- so we advance
-  // unconditionally).
+  /* Sort displaced particles by the node they belong to. drop_row keeps the
+   * row in place, so the raw index advances unconditionally. */
   std::vector<std::vector<int>> send_rows(m_comm.size());
   auto const row_offset = local().offset();
   auto const row_count = local().count();
   for (std::size_t index = 0u; index < row_count; ++index) {
     auto const live_row = static_cast<int>(row_offset + index);
-    // A pending-removed row is dead; never migrate it (see the same guard in
-    // RegularDecomposition::resort). Ownership here is id-based and a removal
-    // does not change the id, so this cannot currently fire -- it keeps the
-    // three decompositions' resort loops on the same rule.
+    // Never migrate a pending-removed row.
     if (store.is_pending_removal(live_row)) {
       continue;
     }
@@ -160,7 +150,7 @@ void AtomDecomposition::resort(bool global_flag,
     }
   }
 
-  // Pack each rank's bucket into a byte buffer and exchange.
+  /* Exchange particles */
   std::vector<std::vector<char>> send_buf(m_comm.size());
   for (int n = 0; n < m_comm.size(); ++n) {
     MigrationPack::pack_rows(staging, send_rows[static_cast<std::size_t>(n)],
@@ -171,12 +161,8 @@ void AtomDecomposition::resort(bool global_flag,
 
   diff.emplace_back(ModifiedList{local()});
 
-  // Unpack the received buffers (in rank order) into fresh staging rows, then
-  // stage each staging row into the local cell as a row reference: the next
-  // store rebuild copies it into a committed row. The staging store is NOT
-  // cleared here -- the staged row references must remain valid until
-  // CellStructure commits them (ensure_particle_store_synchronized), which then
-  // resets the staging store.
+  /* Add new particles belonging to this node. The staging rows must stay
+   * valid until CellStructure commits them. */
   for (auto const &buffer : recv_buf) {
     if (buffer.empty()) {
       continue;

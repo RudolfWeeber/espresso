@@ -35,30 +35,9 @@
 #include <span>
 
 struct CellStructure::AoSoA_pack {
-  // Particle-major (@ref ParticleStore::StateVectorLayout, LayoutRight) to
-  // match the ParticleStore columns these views alias / are derived from.
-  //
-  // position/image/director/velocity/id/mass alias the authoritative
-  // ParticleStore host columns and are indexed by *store row*, obtained by
-  // translating a pack index i through row(i). For i < n_local the translation
-  // is the identity (both are built in cell-traversal order); only the deduped
-  // ghost tail is remapped.
-  //
-  // `type` is a PACK-OWNED contiguous array, written at pack-rebuild time in
-  // commit_particle (`type(index)=p.type()`) and read pack-indexed by the hot
-  // pair kernels (forces/energy/pressure_cabana). The ParticleStore type column
-  // REMAINS authoritative; this pack copy is a derived cache refreshed on
-  // rebuild (a mid-run type change goes through System::on_particle_change,
-  // which calls set_resort_particles).
-  //
-  // Likewise `charge`/`dipm` are pack-owned contiguous arrays, refreshed per
-  // step ONLY when a coulomb (resp. dipolar) actor is active (see
-  // refresh_pack_charges / refresh_pack_dipm). The hot pair kernels and the P3M
-  // gather/spread loops read them PACK-INDEXED (contiguous). Pure-LJ runs never
-  // touch them, paying zero cost. The store q/dipm columns stay authoritative.
-  //
-  // The layout of the store-aliased vector views (position/image/director/
-  // velocity) MUST match the store columns' layout.
+  // Store-aliased views are indexed by store row, obtained from a pack index
+  // through row(i); their layout must match the store columns' layout.
+  // Pack-owned columns are caches of store columns, indexed by pack index.
   using PositionViewType =
       Kokkos::View<double *[3], ParticleStore::StateVectorLayout,
                    Kokkos::HostSpace>;
@@ -85,21 +64,15 @@ struct CellStructure::AoSoA_pack {
   VelocityViewType velocity;
   IdViewType id;
   MassViewType mass;
-  // `charge` aliases the authoritative ParticleStore q column and is read by
-  // *store row* on the cold BOND path (BondedCoulomb needs charges even with NO
-  // coulomb solver, so it must always be valid — hence it aliases the store
-  // rather than the guarded pack-owned pair_charge below).
+  // Bonded Coulomb needs charges without a solver, so `charge` aliases the
+  // store rather than using `pair_charge`.
   ChargeViewType charge;
   // Pack-index -> store-row translation. Identity on the local prefix.
   RowMapViewType row_map;
 
-  // Pack-owned columns (indexed by pack index).
-  // `type` is written on rebuild (read by the hot pair kernels). `pair_charge`/
-  // `pair_dipm` are the contiguous hot-path charge/dipm columns, refreshed per
-  // step ONLY when the respective solver is active (see refresh_pack_charges /
-  // refresh_pack_dipm); the hot pair kernels and P3M gather/spread read them
-  // pack-indexed. `flags` is written every commit and is the allocation
-  // sentinel (type/pair_charge/pair_dipm/flags are resized together).
+  // Pack-owned columns (indexed by pack index). `type` is written on rebuild;
+  // `pair_charge`/`pair_dipm` are refreshed per step only when the respective
+  // solver is active.
   TypeViewType type;
   ChargeViewType pair_charge;
   DipmViewType pair_dipm;
@@ -117,10 +90,7 @@ struct CellStructure::AoSoA_pack {
 
   HOST_ONLY_QUALIFIER
   void resize(std::size_t num_particles) {
-    // id/mass/charge are store-aliased (bound in bind_pack_store_views), not
-    // allocated here. `type`/`pair_charge`/`pair_dipm`/`flags` are pack-owned
-    // contiguous columns allocated here; `flags` serves as the allocation
-    // sentinel (all four are resized together).
+    // Only pack-owned columns are allocated; `flags` is the size sentinel.
     if (flags.extent(0) == 0) {
       // First allocation
       type =
@@ -231,14 +201,8 @@ struct CellStructure::AoSoA_pack {
   /**
    * @brief Debug freshness check for the pack-owned @ref pair_charge column.
    *
-   * The hot Coulomb pair kernels and the P3M real-space charge gather read
-   * @ref pair_charge PACK-INDEXED, trusting that it was resynced from the
-   * authoritative ParticleStore q column this step (via refresh_pack_charges).
-   * The store-aliased @ref charge view (indexed by store row) IS the current
-   * authoritative charge, so a fresh @ref pair_charge must equal it
-   * element-for-element. O(n_part) and debug-only (ESPRESSO_ADDITIONAL_CHECKS),
-   * i.e. negligible vs the O(mesh)/O(pairs) P3M work. @p n_part is the local
-   * particle count the caller is about to gather over.
+   * Checks that @ref pair_charge equals the store charges for the first
+   * @p n_part pack entries. Only active with ESPRESSO_ADDITIONAL_CHECKS.
    */
   void assert_pair_charge_fresh([[maybe_unused]] std::size_t n_part) const {
 #ifdef ESPRESSO_ADDITIONAL_CHECKS

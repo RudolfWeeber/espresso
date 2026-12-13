@@ -27,19 +27,10 @@
 
 /**
  * @brief Write-through reference to one particle's 3-vector stored in a
- * strided column (any Kokkos layout).
+ * strided column; component @c j lives at <tt>base[j * stride]</tt>.
  *
- * Component @c j of the referenced vector lives at <tt>base[j * stride]</tt>.
- * The stride is supplied by the caller (@c view.stride(1) for a Kokkos column:
- * 1 for particle-major LayoutRight, number-of-rows for component-major
- * LayoutLeft), so the proxy is layout-agnostic.
- * The proxy is a cheap value type (pointer + stride); copying it copies the
- * reference, not the data. Reads convert to @ref Utils::Vector<T,3> by value.
- *
- * Note: because @ref Utils::Vector arithmetic operators are function
- * templates, a BasicVectorReference does not participate in template argument
- * deduction — expressions like <tt>proxy - vector</tt> require an explicit
- * conversion: <tt>Utils::Vector<T,3>(proxy) - vector</tt>.
+ * Arithmetic with @ref Utils::Vector needs an explicit conversion,
+ * e.g. <tt>Utils::Vector<T,3>(proxy) - vector</tt>.
  */
 template <class T> class BasicVectorReference {
   T *m_base;
@@ -65,11 +56,7 @@ public:
   /** Copying the proxy rebinds the reference; assignment writes through. */
   BasicVectorReference(BasicVectorReference const &) = default;
 
-  // Copy-assignment writes VALUES through (like std::vector<bool>::reference),
-  // not the pointer/stride. The copy CONSTRUCTOR remains implicit and rebinds.
-  // Self-assignment is benign for a write-through proxy (elements are copied
-  // onto themselves); the guard makes that explicit (clang-tidy
-  // bugprone-unhandled-self-assignment).
+  // Copy-assignment writes values through, like std::vector<bool>::reference.
   BasicVectorReference &operator=(BasicVectorReference const &other) {
     if (this == &other) {
       return *this;
@@ -121,13 +108,7 @@ using IntegerVectorReference = BasicVectorReference<int>;
 
 /**
  * @brief Write-through reference to one particle's quaternion stored in a
- * strided column (any Kokkos layout).
- *
- * Component @c j of the referenced quaternion lives at
- * <tt>base[j * stride]</tt> (stride 1 for particle-major LayoutRight). The
- * proxy is a cheap value type (pointer + stride); copying it copies the
- * reference, not the data. Reads convert to @ref Utils::Quaternion<double> by
- * value.
+ * strided column; component @c j lives at <tt>base[j * stride]</tt>.
  */
 class QuaternionReference {
   double *m_base;
@@ -159,9 +140,7 @@ public:
   /** Copying the proxy rebinds the reference; assignment writes through. */
   QuaternionReference(QuaternionReference const &) = default;
 
-  // Copy-assignment writes VALUES through (like std::vector<bool>::reference),
-  // not the pointer/stride. The copy CONSTRUCTOR remains implicit and rebinds.
-  // Self-assignment guard: see BasicVectorReference::operator=.
+  // Copy-assignment writes values through, like std::vector<bool>::reference.
   QuaternionReference &operator=(QuaternionReference const &other) {
     if (this == &other) {
       return *this;

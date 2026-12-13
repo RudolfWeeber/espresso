@@ -37,12 +37,7 @@ inline void CellStructure::parallel_for_each_particle_impl(
         Kokkos::RangePolicy<Kokkos::DefaultHostExecutionSpace>(std::size_t{0},
                                                                cells.size()),
         [&](auto cell_idx) {
-          // One reused view per cell (per thread), REBOUND per row via
-          // attach_to_store instead of relying on the row-range iterator to
-          // materialise a Particle per cell. The cell's committed rows are the
-          // contiguous range [offset, offset+count); this runs on a clean store
-          // (no pending-removed rows), so index it directly. The heap-owning
-          // members stay default-constructed and are never read while attached.
+          // One view per cell, rebound per row. Requires a clean store.
           auto const offset = cells[cell_idx]->offset();
           auto const n_part = cells[cell_idx]->count();
           Particle p;
@@ -52,8 +47,7 @@ inline void CellStructure::parallel_for_each_particle_impl(
           }
         });
   } else if (cells.size() == 1) {
-    // Single-cell parallel-over-particles: each index gets its OWN view (a
-    // shared cached-view iterator would not be thread-safe here).
+    // Each index gets its own view for thread safety.
     auto const offset = cells.front()->offset();
     Kokkos::parallel_for( // loop over particles
         "for_each_local_particle",
@@ -70,12 +64,8 @@ template <typename RowKernel>
 inline void
 CellStructure::parallel_for_each_local_row_impl(std::span<Cell *const> cells,
                                                 RowKernel &kernel) const {
-  // Column-kernel launcher: same iteration structure as
-  // parallel_for_each_particle_impl (above) but hands the kernel the raw STORE
-  // ROW instead of a rebound Particle view. The kernel body reads its hoisted
-  // *_view() column handles directly by row -- no per-element view_host() /
-  // address / stride recompute. The row set and traversal order match the view
-  // path exactly (local cells tile [0, n_local) contiguously in cell order).
+  // Same iteration as parallel_for_each_particle_impl, but passes the store
+  // row instead of a Particle view.
   if (cells.size() > 1) {
     Kokkos::parallel_for( // loop over cells
         "for_each_local_particle_row",

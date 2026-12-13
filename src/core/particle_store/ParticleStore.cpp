@@ -30,20 +30,14 @@
 #include <utility>
 
 namespace {
-// Generalized per-column rebuild copy: fill row @p row of the freshly
-// allocated @p new_column either from @p old_column at @p old_row (row
-// survived a rank-local rebuild) or from @p seed (the default for a brand-new
-// particle). @tparam N is the number of component columns (1 for scalars, 3 for
-// vectors, 4 for quaternions); the seed is an object indexable with operator[]
-// over [0, N).
+// Fill @p row of @p new_column from @p old_column at @p old_row, or from
+// @p seed. @tparam N is the number of components.
 template <std::size_t N, class ColumnType, class SeedType>
 void preserve_or_seed(ColumnType &new_column, ColumnType const &old_column,
                       int const row, int const old_row, bool const preserve,
                       SeedType const &seed) {
-  // Const-ref binding: view_host() returns `const t_host&` in the vendored
-  // Kokkos but `t_host` by value under KOKKOS_ENABLE_DEPRECATED_CODE_4, and a
-  // non-const lvalue reference cannot bind to that by-value rvalue. A View has
-  // shallow-const semantics, so writing through a const-ref'd view is valid.
+  // view_host() returns by value with KOKKOS_ENABLE_DEPRECATED_CODE_4, so
+  // bind by const reference; Views are shallow-const.
   auto const &new_view = new_column.view_host();
   if (preserve) {
     auto const &old_view = old_column.view_host();
@@ -72,9 +66,7 @@ void preserve_or_seed_scalar(ColumnType &new_column,
   }
 }
 
-// Host-sidecar (std::vector of POD) counterpart of preserve_or_seed_scalar:
-// copy the whole POD from the old vector at @p old_row (row survived) or from
-// the default @p seed (brand-new particle).
+// Host-sidecar (std::vector of POD) counterpart of preserve_or_seed_scalar.
 template <class SidecarVector, class SeedType>
 void preserve_or_seed_sidecar(SidecarVector &new_sidecar,
                               SidecarVector const &old_sidecar, int const row,
@@ -88,14 +80,8 @@ void preserve_or_seed_sidecar(SidecarVector &new_sidecar,
   }
 }
 
-// Ragged host-sidecar (std::vector of heap-owning element, e.g. BondList /
-// compact_vector) counterpart of preserve_or_seed_sidecar. Unlike the POD
-// sidecars, the element owns heap storage, so on preserve the surviving element
-// is MOVED out of the old vector (transfers the buffer -- no reallocation /
-// deep copy of a ragged run) instead of copied. The old vector is discarded
-// after the rebuild (retired as the spare), so leaving a moved-from element
-// behind is harmless. On seed the default value is copied. @p old_sidecar is a
-// non-const reference here because the move reads (and empties) its element.
+// Ragged host-sidecar counterpart of preserve_or_seed_sidecar: surviving
+// elements are moved out of the retired generation.
 template <class SidecarVector, class SeedType>
 void preserve_or_move_sidecar(SidecarVector &new_sidecar,
                               SidecarVector &old_sidecar, int const row,
@@ -110,11 +96,8 @@ void preserve_or_move_sidecar(SidecarVector &new_sidecar,
 }
 
 // -- per-column permute kernels -------------------------------------------
-// One column swept in row order: new_view(new_row, .) = old_view(perm[new_row],
-// .) for every SURVIVOR (perm[new_row] >= 0). Non-survivor rows (perm < 0) are
-// left untouched here -- permute_rebuild seeds them once, whole-row, via
-// seed_default_row. @tparam N is the component count (1/3/4). The permutation
-// span length equals the new row count.
+// Copy rows with permutation entry >= 0; rows with negative entries are
+// left for seed_default_row. @tparam N is the component count.
 template <std::size_t N, class ColumnType>
 void permute_column(ColumnType &new_column, ColumnType const &old_column,
                     std::span<int const> permutation) {
@@ -162,12 +145,7 @@ void permute_sidecar(SidecarVector &new_sidecar,
   }
 }
 
-// Ragged host-sidecar counterpart: a surviving row is MOVED out of the old
-// vector element (transfers the heap buffer -- no deep copy of the ragged run),
-// mirroring assign_row's preserve_or_move_sidecar. The old vector is retired as
-// the spare after the rebuild, so leaving a moved-from element behind is
-// harmless. A permutation is a bijection on survivors, so each old element is
-// moved at most once.
+// Ragged host-sidecar counterpart: surviving elements are moved.
 template <class SidecarVector>
 void permute_ragged_sidecar(SidecarVector &new_sidecar,
                             SidecarVector &old_sidecar,
@@ -184,11 +162,8 @@ void permute_ragged_sidecar(SidecarVector &new_sidecar,
 } // namespace
 
 namespace {
-// Grow @p column to hold at least @p total rows, WITHOUT zero-initializing the
-// new storage. Only reallocates when the current extent is too small; existing
-// capacity is reused verbatim. Safe because assign_row's preserve_or_seed
-// writes every logical row in [0, total) before finish_rebuild, so no reader
-// ever observes uninitialized storage (see begin_rebuild's contract below).
+// Grow @p column to at least @p total rows without initialization. Every
+// row is written before finish_rebuild.
 template <class ColumnType>
 void grow_without_init(ColumnType &column, std::size_t const total,
                        char const *label) {
@@ -202,29 +177,18 @@ void grow_without_init(ColumnType &column, std::size_t const total,
 }
 } // namespace
 
-// Capacity-cached double buffering. Instead of freshly allocating all columns
-// on every rebuild (every resort), keep two generations and SWAP them: the
-// previous-generation columns become the write target for the new generation,
-// and the just-current columns become the read source ("old") for
-// preserve_or_seed. A (re)allocation happens ONLY when
-// the swapped-in write target is too small for the new particle count; growth
-// uses WithoutInitializing since every logical row is overwritten by assign_row
-// before it is read. Column extents therefore track CAPACITY (a high-water
-// mark), never the logical count -- accessors bound by number_of_particles().
+// Column extents track capacity, not the row count; accessors check
+// against number_of_particles().
 void ParticleStore::begin_rebuild(std::size_t const number_of_local_particles,
                                   std::size_t const number_of_ghost_particles) {
   swap_and_grow_generations(number_of_local_particles,
                             number_of_ghost_particles);
 }
 
-// Swap current <-> spare generations and grow the write target. Shared by
-// begin_rebuild (assign_row loop) and permute_rebuild (per-column permute).
 void ParticleStore::swap_and_grow_generations(
     std::size_t const number_of_local_particles,
     std::size_t const number_of_ghost_particles) {
-  // Swap current <-> spare generations. After the swap, m_old_* holds the
-  // just-current data (the read source for surviving rows) and m_* holds the
-  // older spare buffer (the write target we grow / overwrite in place).
+  // After the swap, m_old_* holds the read source, m_* the write target.
   using std::swap;
   swap(m_force, m_old_force);
 #ifdef ESPRESSO_ROTATION
@@ -289,8 +253,7 @@ void ParticleStore::swap_and_grow_generations(
   swap(m_gamma_rot, m_old_gamma_rot);
 #endif
 #endif
-  // Host sidecars: swap current <-> spare (spare now holds the old-row values,
-  // the preserve source; the swapped-in current vector is resized below).
+  // Host sidecars.
 #ifdef ESPRESSO_ENGINE
   swap(m_swimming, m_old_swimming);
 #endif
@@ -300,9 +263,7 @@ void ParticleStore::swap_and_grow_generations(
 #ifdef ESPRESSO_VIRTUAL_SITES_RELATIVE
   swap(m_vs_relative, m_old_vs_relative);
 #endif
-  // Ragged host sidecars: swap current <-> spare (spare now holds the old-row
-  // elements, the preserve/move source; the swapped-in current vector is
-  // resized below).
+  // Ragged host sidecars.
   swap(m_bonds_sidecar, m_old_bonds_sidecar);
 #ifdef ESPRESSO_EXCLUSIONS
   swap(m_exclusions_sidecar, m_old_exclusions_sidecar);
@@ -314,10 +275,7 @@ void ParticleStore::swap_and_grow_generations(
   m_number_of_ghost_particles = number_of_ghost_particles;
   auto const total = number_of_local_particles + number_of_ghost_particles;
 
-  // Grow the (swapped-in) write target only when it cannot hold the new count.
-  // NOTE: rows are NOT zero-initialized; assign_row seeds/preserves every row.
-  // A quaternion row that survives is preserved; a genuinely-new row is seeded
-  // to identity (1,0,0,0) (never the zero-init).
+  // Rows are not initialized; every row is preserved or seeded later.
   grow_without_init(m_force, total, "particle_store::force");
 #ifdef ESPRESSO_ROTATION
   grow_without_init(m_torque, total, "particle_store::torque");
@@ -387,10 +345,7 @@ void ParticleStore::swap_and_grow_generations(
   grow_without_init(m_gamma_rot, total, "particle_store::gamma_rot");
 #endif
 #endif
-  // Host sidecars: resize the (swapped-in) current vector to the new count.
-  // Every row is overwritten by assign_row's preserve_or_seed_sidecar before
-  // finish_rebuild, so the value-initialized filler resize inserts is never
-  // observed; it only ensures the storage exists.
+  // Host sidecars.
 #ifdef ESPRESSO_ENGINE
   m_swimming.resize(total);
 #endif
@@ -400,48 +355,26 @@ void ParticleStore::swap_and_grow_generations(
 #ifdef ESPRESSO_VIRTUAL_SITES_RELATIVE
   m_vs_relative.resize(total);
 #endif
-  // Ragged host sidecars: resize the (swapped-in) current vector to the new
-  // count. Every row is overwritten by assign_row's preserve_or_move_sidecar
-  // before finish_rebuild; the default-constructed (empty) filler that resize
-  // inserts is only observed for a row that assign_row never reaches, which
-  // never happens (all [0,total) rows are assigned). A ghost/new row is seeded
-  // to an empty element.
+  // Ragged host sidecars.
   m_bonds_sidecar.resize(total);
 #ifdef ESPRESSO_EXCLUSIONS
   m_exclusions_sidecar.resize(total);
 #endif
 
-  // Pending-removal mask: a fresh generation starts with no row
-  // pending-removed. Resize to the new count and clear every entry (assign to a
-  // zero-filled vector so any stale marks from the retired generation are
-  // dropped -- rows are renumbered, so old positions are meaningless).
+  // A new generation starts with no pending removals.
   m_pending_removal.assign(total, char{0});
   m_pending_removal_count = 0u;
 }
 
-// Permutation rebuild. The per-column permute list below is one of the four
-// field-list consumers (four-way sync note above assign_row): every field
-// assign_row / copy_row / MigrationPack touches is permuted here. A new row
-// whose permutation entry is >= 0 is a SURVIVOR: its data is moved from the
-// named retired-generation row, one column at a time (contiguous, vectorizable,
-// no per-row branch on the field kind). A new row whose entry is < 0 is a
-// non-survivor (staged / brand-new / fresh ghost) and is seeded to the
-// new-particle defaults, whole-row, once. The ghost tail is freshly seeded to
-// defaults whenever its entries are negative (ghost exchange re-seeds it after
-// the rebuild), matching the assign_row fresh-ghost contract.
+// Field list must match assign_row (see the note there).
 void ParticleStore::permute_rebuild(std::span<int const> const permutation,
                                     std::size_t const n_local,
                                     std::size_t const n_ghost) {
   auto const total = n_local + n_ghost;
   assert(permutation.size() == total);
 
-  // Swap current <-> spare and grow the write target: m_old_* now holds the
-  // retired generation (the permute READ source), m_* is the grown-in-place
-  // write target overwritten row-by-row below.
   swap_and_grow_generations(n_local, n_ghost);
 
-  // Every survivor column/sidecar is permuted from the retired generation.
-  // Field order/coverage IDENTICAL to assign_row (four-way sync).
   // Observable columns.
   permute_column<3u>(m_force, m_old_force, permutation);
 #ifdef ESPRESSO_ROTATION
@@ -534,19 +467,14 @@ void ParticleStore::permute_rebuild(std::span<int const> const permutation,
   permute_sidecar(m_vs_relative, m_old_vs_relative, permutation);
 #endif
 
-  // Ragged host sidecars: surviving element MOVED out of the old
-  // vector (transfers the heap buffer -- no deep copy of the ragged run).
+  // Ragged host sidecars: surviving elements are moved.
   permute_ragged_sidecar(m_bonds_sidecar, m_old_bonds_sidecar, permutation);
 #ifdef ESPRESSO_EXCLUSIONS
   permute_ragged_sidecar(m_exclusions_sidecar, m_old_exclusions_sidecar,
                          permutation);
 #endif
 
-  // Non-survivor rows (staged / brand-new / fresh ghost): seed the defaults
-  // once, whole-row. seed_default_row covers the SAME field set (four-way
-  // sync), so a seeded row is field-complete. A staged local is overwritten
-  // afterwards by the caller (copy_row from the source store); the ghost tail
-  // is left at defaults for the ghost exchange to re-seed.
+  // Rows without a source row get the default values.
   for (std::size_t new_row = 0u; new_row < total; ++new_row) {
     if (permutation[new_row] < 0) {
       seed_default_row(static_cast<int>(new_row));
@@ -556,45 +484,25 @@ void ParticleStore::permute_rebuild(std::span<int const> const permutation,
   finish_rebuild();
 }
 
-// The per-field coverage below is the CANONICAL field list of the store. Three
-// consumers must stay in sync with it: (1) ParticleStore::copy_row (row->row
-// full copy, same file), (2) ParticleStore::permute_rebuild (per-column permute
-// rebuild, same file), and (3) the MigrationPack per-field wire pack
-// (particle_store/MigrationPack.cpp). Any field added here must be added to all
-// three (and vice versa); the maximal-population round-trip unit test enforces
-// this. This is the four-way sync: assign_row <-> copy_row <-> permute_rebuild
-// <-> MigrationPack.
-//
-// assign_row only ever PRESERVES a surviving row (copy old row -> new row,
-// rank-local rebuild); a non-surviving row is a genuinely-new / fresh-ghost
-// particle and is seeded to the DEFAULTS via seed_default_row. Cross-rank
-// migration and the new-particle creation path deliver data by copying a source
-// (staging) store row into the target row (copy_row), never through assign_row.
-//
-// assign_row is not on the resort rebuild hot path -- the resort runs through
-// permute_rebuild (per-column permute) instead of the per-particle branchy
-// assign_row loop. assign_row is a store primitive for the standalone
-// single-row fill (a detached particle -> a fresh one-row store): the only
-// production caller is ShapeBasedConstraint's part_rep store (which seeds one
-// default row and attaches the detached representation), plus the hand-built
-// stores in the unit-test fixtures.
+// Canonical field list of the store. copy_row, permute_rebuild,
+// seed_default_row and the MigrationPack wire format must cover the same
+// fields; the maximal-population round-trip unit test checks this.
 void ParticleStore::assign_row(Particle &particle, int const row) {
   assert(row >= 0 and static_cast<std::size_t>(row) < number_of_particles());
   auto const old_row = particle.store_row();
-  // A row "survives" a rank-local rebuild when the particle was already
-  // attached to THIS store and its old row is within the previous generation.
+  // A row survives if the particle was attached to this store's previous
+  // generation.
   bool const preserve =
       particle.store() == this and old_row >= 0 and
       static_cast<std::size_t>(old_row) < m_old_number_of_particles;
 
   if (not preserve) {
-    // Genuinely-new / fresh-ghost row: seed the defaults.
+    // New row: seed the defaults.
     seed_default_row(row);
     particle.attach_to_store(*this, row);
     return;
   }
 
-  // Surviving row: copy every field from the retired generation at old_row.
   // Observable columns.
   preserve_or_seed<3u>(m_force, m_old_force, row, old_row, preserve,
                        Utils::Vector3d{0., 0., 0.});
@@ -712,9 +620,7 @@ void ParticleStore::assign_row(Particle &particle, int const row) {
                            preserve, VirtualSitesRelativeParameters{});
 #endif
 
-  // Ragged host sidecars: a surviving row is MOVED out of the old
-  // vector element (transfers the heap buffer -- no deep copy of the ragged
-  // run).
+  // Ragged host sidecars: surviving elements are moved.
   preserve_or_move_sidecar(m_bonds_sidecar, m_old_bonds_sidecar, row, old_row,
                            preserve, BondList{});
 #ifdef ESPRESSO_EXCLUSIONS
@@ -725,10 +631,7 @@ void ParticleStore::assign_row(Particle &particle, int const row) {
   particle.attach_to_store(*this, row);
 }
 
-// Seed @p row with the default new-particle values. Field coverage IDENTICAL to
-// assign_row / copy_row (see the sync note above assign_row). Writes directly
-// through the element references (the row must already be a valid index;
-// begin_rebuild allocated it). Also clears the ragged bond/exclusion sidecars.
+// Field list must match assign_row.
 void ParticleStore::seed_default_row(int const row) {
   assert(row >= 0 and static_cast<std::size_t>(row) < number_of_particles());
 
@@ -834,12 +737,7 @@ Particle ParticleStore::make_view(int const row) {
   return view;
 }
 
-// Row-to-row full copy. Field coverage IDENTICAL to assign_row (see the sync
-// note above assign_row). Reads each column/sidecar of `source` at `src` by
-// value and writes it into THIS store at `dst` through the element reference.
-// The store owns no ghost flag (that lives in Particle::l, not a column), so
-// there is nothing to copy for it here -- consistent with assign_row, which
-// also never touches a ghost flag.
+// Field list must match assign_row. The ghost flag is not a column.
 void ParticleStore::copy_row(ParticleStore const &source, int const src,
                              int const dst) {
   assert(src >= 0 and
@@ -929,7 +827,7 @@ void ParticleStore::copy_row(ParticleStore const &source, int const src,
   vs_relative(dst) = source.vs_relative(src);
 #endif
 
-  // Ragged host sidecars: copied by value (deep copy of the run).
+  // Ragged host sidecars.
   bonds_sidecar_reference(dst) = source.bonds_sidecar_reference(src);
 #ifdef ESPRESSO_EXCLUSIONS
   exclusions_sidecar_reference(dst) = source.exclusions_sidecar_reference(src);
@@ -938,9 +836,7 @@ void ParticleStore::copy_row(ParticleStore const &source, int const src,
 
 void ParticleStore::finish_rebuild() {
   ++m_generation;
-  // Keep the old-generation columns alive as the spare buffer for the next
-  // rebuild's swap (capacity-cached double buffering). Only the bookkeeping is
-  // cleared; release_columns drops BOTH generations at teardown.
+  // The retired generation stays allocated as the spare for the next swap.
   m_old_number_of_particles = 0u;
   m_dirty = false;
 }

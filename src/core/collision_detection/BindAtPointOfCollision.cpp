@@ -105,12 +105,8 @@ void BindAtPointOfCollision::handle_collisions(
   // Iterate over global collision queue
   for (auto const &[pid1, pid2] : global_collision_queue) {
 
-    // get_local_particle returns by-value views. p1/p2 are held across
-    // place_vs_and_relate_to_particle, which calls add_particle -> a store
-    // rebuild that RENUMBERS every row and bumps the store generation. The
-    // views must therefore be re-resolved by id after each such call; a debug
-    // generation guard (see below) catches a missed re-resolution before a
-    // stale view is used.
+    // Adding a particle renumbers store rows, so p1/p2 must be re-resolved
+    // by id afterwards.
     std::optional<Particle> p1 = cell_structure.get_local_particle(pid1);
     std::optional<Particle> p2 = cell_structure.get_local_particle(pid2);
     // Generation at which p1/p2 were last resolved; bumped on each re-resolve.
@@ -143,10 +139,7 @@ void BindAtPointOfCollision::handle_collisions(
 
     auto handle_particle = [&](std::optional<Particle> &p,
                                Utils::Vector3d const &pos) {
-      // Debug canary: the held views were resolved at resolved_generation; if a
-      // rebuild slipped in since (a missed re-resolution), `p` is stale and its
-      // id() would alias the wrong row. Read id() BEFORE the add invalidates
-      // it.
+      // Check that `p` is still valid before reading its id.
       ParticleStoreGuard::assert_generation(cell_structure.particle_store(),
                                             resolved_generation);
       if (not p->is_ghost()) {
@@ -154,9 +147,7 @@ void BindAtPointOfCollision::handle_collisions(
         place_vs_and_relate_to_particle(cell_structure, box_geo, part_type_vs,
                                         min_global_cut, current_vs_pid, pos,
                                         relate_to_id);
-        // Particle storage locations changed due to the added particle:
-        // re-resolve both base-particle views by id and re-stamp the
-        // generation.
+        // Particle storage locations changed due to added particle
         p1 = cell_structure.get_local_particle(pid1);
         p2 = cell_structure.get_local_particle(pid2);
         resolved_generation = cell_structure.particle_store().generation();

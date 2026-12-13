@@ -173,9 +173,8 @@ BOOST_FIXTURE_TEST_CASE(espresso_system_stand_alone, ParticleFactory) {
     auto const pid5 = 10;
     auto const pids = std::vector<int>{pid2, pid3, pid1, pid5};
     Observables::ParticleReferenceRange particle_range{};
-    // get_local_particle returns by-value views, so the reference range must
-    // point into an owned buffer that outlives it (reserve so it never
-    // reallocates while references are taken).
+    // get_local_particle returns by-value views; keep them in a reserved
+    // buffer.
     std::vector<Particle> owned_views;
     owned_views.reserve(pids.size());
     for (int pid : pids) {
@@ -184,9 +183,8 @@ BOOST_FIXTURE_TEST_CASE(espresso_system_stand_alone, ParticleFactory) {
         particle_range.emplace_back(owned_views.back());
       }
     }
-    // id/position/image live in the ParticleStore; attach this extra
-    // hand-made particle (not part of the cell structure) to a standalone
-    // store. It must outlive the particle_range that references it.
+    // Attach this hand-made particle to a standalone store that outlives the
+    // particle_range.
     ParticleStoreTestFixture fx;
     auto p = fx.make();
     p.id() = pid5;
@@ -553,11 +551,8 @@ BOOST_FIXTURE_TEST_CASE(espresso_system_stand_alone, ParticleFactory) {
   {
     auto constexpr global_resort = true;
     auto &cs = *system.cell_structure;
-    // The id->row index is rebuilt from the ParticleStore on every store sync
-    // (which every topology-changing operation triggers), so it is CONSISTENT
-    // with the cells at all observation points.
-    // check_particle_index therefore does not throw here (pre-resort) on any
-    // rank count.
+    // The id->row index is rebuilt on every store sync, so check_particle_index
+    // does not throw before the resort.
     auto error_thrown_local = false;
     try {
       cs.check_particle_index();
@@ -567,7 +562,7 @@ BOOST_FIXTURE_TEST_CASE(espresso_system_stand_alone, ParticleFactory) {
     auto const error_thrown = boost::mpi::all_reduce(comm, error_thrown_local,
                                                      std::logical_or<bool>());
     BOOST_CHECK_EQUAL(error_thrown, false);
-    // no exception is thrown after resort either
+    // no exception is thrown after resort
     cs.resort_particles(global_resort);
     cs.check_particle_index();
   }
@@ -765,8 +760,7 @@ BOOST_FIXTURE_TEST_CASE(espresso_system_stand_alone, ParticleFactory) {
     } else {
       get_particle_node_parallel(12345);
     }
-    // Bonded kernels read q/pos/v/image through the ParticleStore;
-    // attach every hand-made particle to a standalone store.
+    // Bonded kernels read q/pos/v/image through the ParticleStore.
     ParticleStoreTestFixture fx{8u};
     std::vector<Particle> plist{};
     plist.reserve(5u);
@@ -819,12 +813,9 @@ BOOST_FIXTURE_TEST_CASE(espresso_system_stand_alone, ParticleFactory) {
   }
 }
 
-// id -> store-row resolution. get_local_particle resolves an id via the
-// id->store-row map and returns a by-value view; an absent id yields an empty
-// optional. Exercises present-local, absent, and after add/remove/resort.
-// Under >1 rank it also exercises the present-ghost path (a particle near a
-// domain boundary is imaged as a ghost on the neighbour rank, which must still
-// resolve it by id).
+// get_local_particle resolves an id via the id->store-row map and returns a
+// by-value view; an absent id yields an empty optional. Under >1 rank, ghosts
+// must resolve too.
 BOOST_FIXTURE_TEST_CASE(id_to_row_resolution, ParticleFactory) {
   auto const comm = boost::mpi::communicator();
   auto const rank = comm.rank();
@@ -839,15 +830,12 @@ BOOST_FIXTURE_TEST_CASE(id_to_row_resolution, ParticleFactory) {
   auto const pid_a = 7;
   auto const pid_b = 8;
   auto const absent_pid = 4242;
-  // Place both particles near the centre so that on a >1-rank decomposition at
-  // least one becomes a ghost on a neighbour rank.
+  // Place both particles near the centre so one becomes a ghost on >1 ranks.
   create_particle({box_center - 0.05, box_center, 1.0}, pid_a, 0);
   create_particle({box_center + 0.05, box_center, 1.0}, pid_b, 0);
   cs.ensure_particle_store_synchronized();
 
-  // Present local: the resolved view aliases the same store row that the cell
-  // iteration reports for this id (identity by store row, matching
-  // check_particle_index).
+  // Present local: the view aliases the store row the cell iteration reports.
   for (auto const &p : cs.local_particles()) {
     if (p.id() == pid_a or p.id() == pid_b) {
       auto const resolved = cs.get_local_particle(p.id());
@@ -861,11 +849,8 @@ BOOST_FIXTURE_TEST_CASE(id_to_row_resolution, ParticleFactory) {
   // Absent id: empty optional on every rank.
   BOOST_CHECK(not cs.get_local_particle(absent_pid).has_value());
 
-  // Present ghost: with >1 rank, at least one of the two centre particles is a
-  // ghost on the ranks that do not own it; the id must still resolve (to the
-  // deduped ghost row). Locals win over ghost copies, so on the owning rank the
-  // resolution is the local; on a neighbour it is the ghost. Either way the id
-  // resolves.
+  // Present ghost: locals win over ghost copies, so the id resolves to the
+  // local on the owning rank and to the ghost on a neighbour.
   cs.update_ghosts_and_resort_particle(Cells::DATA_PART_PROPERTIES);
   {
     auto const owns_a =
@@ -878,10 +863,7 @@ BOOST_FIXTURE_TEST_CASE(id_to_row_resolution, ParticleFactory) {
     }
   }
 
-  // After remove: removing a particle leaves NO readable stale entry
-  // (remove_particle eagerly invalidates the id->store-row entry, and the
-  // resort it triggers drops the ghost layer before rebuilding the map, so no
-  // stale ghost copy of the removed id can resurrect it either).
+  // After remove: no stale entry remains, not even a ghost copy.
   {
     auto const owns_b_before = cs.get_local_particle(pid_b).has_value() and
                                not cs.get_local_particle(pid_b)->is_ghost();
@@ -913,17 +895,10 @@ BOOST_FIXTURE_TEST_CASE(id_to_row_resolution, ParticleFactory) {
   system.on_particle_change();
 }
 
-// Collision handler re-resolution hazard (the BindAtPointOfCollision /
-// GlueToSurface pattern). A collision handler resolves the base particles by
-// id, then calls add_particle (VS creation), whose commit rebuilds the store
-// and RENUMBERS the rows. A by-value view captured BEFORE the add is therefore
-// stale: reading its id() aliases whatever now occupies its old row. The
-// handlers must re-resolve by id after every add_particle (and snapshot any
-// scalar they need across the add, as GlueToSurface's attach_vs_to.id() fix
-// does). This test reproduces the exact hazard at the CellStructure API level:
-// it demonstrates (fail) that the stale-view pattern (hold a view, read it
-// after a row-shifting add) reads a WRONG id, and (pass) that re-resolving by
-// id after the add is correct.
+// A collision handler resolves particles by id, then add_particle renumbers
+// store rows. A by-value view held across the add is stale. Handlers must
+// re-resolve by id after every add_particle. This test shows the stale read
+// and the correct re-resolution.
 BOOST_FIXTURE_TEST_CASE(collision_view_reresolution_regression,
                         ParticleFactory) {
   auto const comm = boost::mpi::communicator();
@@ -938,25 +913,23 @@ BOOST_FIXTURE_TEST_CASE(collision_view_reresolution_regression,
   system.cell_structure->set_verlet_skin(0.4);
   auto &cs = *system.cell_structure;
 
-  // Base particle whose row will shift when a new particle is committed into an
-  // earlier cell. Place the base far along +x (a late cell) and the later-added
-  // particle at the origin (an early cell), so the add pushes the base's row
-  // up.
+  // Place the base far along +x (a late cell) and the new particle at the
+  // origin (an early cell), so the add shifts the base's row.
   auto const pid_base = 3;
   auto const pid_new = 21;
   create_particle({box_l - 1.0, 0.5, 0.5}, pid_base, 0);
   create_particle({0.5, 0.5, 0.5}, /* filler in an early cell */ 20, 0);
   cs.ensure_particle_store_synchronized();
 
-  // Resolve the base by id and capture it BY VALUE (the pre-add view), plus its
-  // pre-add row and the generation.
+  // Resolve the base by id and capture it by value, plus its row and the
+  // generation.
   auto const held_view = cs.get_local_particle(pid_base);
   BOOST_REQUIRE(held_view.has_value());
   auto const captured_row = held_view->store_row();
   auto const gen_before = cs.particle_store().generation();
   BOOST_CHECK_EQUAL(held_view->id(), pid_base);
 
-  // Snapshot the correct id BY VALUE before the add (the GlueToSurface fix).
+  // Snapshot the id by value before the add.
   auto const snapshot_id = held_view->id();
 
   // Add a new particle into an early cell; its commit renumbers rows.
@@ -973,25 +946,18 @@ BOOST_FIXTURE_TEST_CASE(collision_view_reresolution_regression,
   auto const gen_after = cs.particle_store().generation();
   BOOST_CHECK_NE(gen_before, gen_after);
 
-  // (fail) The stale held view reads whatever now occupies its captured row.
-  // We assert the hazard is real: the base's row DID move, so reading the old
-  // view's id via its captured row would not reliably return pid_base. Confirm
-  // the row moved (the precondition for the stale-read bug).
+  // The base's row moved, so a stale read through the old row is unreliable.
   auto const reresolved = cs.get_local_particle(pid_base);
   BOOST_REQUIRE(reresolved.has_value());
   BOOST_CHECK_NE(reresolved->store_row(), captured_row); // row shifted
 
-  // What the OLD captured row now holds (the value a stale reference would read
-  // for id()). If it differs from pid_base, a pre-fix stale read is wrong.
+  // What the old row now holds, as a stale read would see it.
   auto const stale_id_at_old_row =
       cs.particle_store().id(static_cast<int>(captured_row));
-  // (pass) The re-resolution and the pre-add snapshot both give the CORRECT id,
-  // regardless of what the stale row now holds.
+  // Re-resolution and the pre-add snapshot give the correct id.
   BOOST_CHECK_EQUAL(reresolved->id(), pid_base);
   BOOST_CHECK_EQUAL(snapshot_id, pid_base);
-  // The hazard is real iff the stale row now holds a different id; record it so
-  // a row-no-longer-shifting precondition violation is visible rather than
-  // silently making the test vacuous.
+  // The stale row holds a different id; checked so the test is not vacuous.
   BOOST_TEST_MESSAGE("collision regression: captured_row="
                      << captured_row << " now holds id=" << stale_id_at_old_row
                      << " (base id=" << pid_base << ")");

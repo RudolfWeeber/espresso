@@ -23,42 +23,19 @@
  * @file
  * @brief Per-field particle migration pack.
  *
- * Serializes a set of @ref ParticleStore rows into a flat byte buffer and back,
- * field-by-field, WITHOUT constructing a whole @ref Particle. This is the wire
- * for cross-rank particle migration (the global-resort migration and the
- * head-node fetch cache).
+ * Serializes @ref ParticleStore rows into a flat byte buffer and back,
+ * field by field, for cross-rank particle migration.
  *
- * Wire layout (native-endian POD @c memcpy, matching the ghost wire practice):
+ * Wire layout (native-endian POD @c memcpy):
  *
- *   [ header : row-count (u64) ]   (the id is not listed per row in the header;
- *                                   it travels in the PROPRTS leg and the
- *                                   receiver peeks this count to reserve rows)
- *   [ fixed-width legs, grouped like the GHOSTTRANS groups, one contiguous
- *     block per group across all rows:
- *        POSITION  (pos, image_box, [quaternion], [pos_last_time_step],
- *                   pos_at_last_verlet_update, lees_edwards_offset,
- *                   lees_edwards_flag)   -- extends the ghost POSITION group
- *                   with the three migration-only fields
- *        MOMENTUM  (velocity, [angular_velocity])
- *        PROPRTS   (id, mol_id, type, propagation, [rotation], [ext_flag],
- *                   [mass], [q], [dipm], [rinertia], [mu_E], [dip_fld],
- *                   [ext_force], [ext_torque], [gamma], [gamma_rot],
- *                   [swimming], [magnetodynamics], [vs_relative])
- *        FORCE     (force, [torque]) ]
- *   [ ragged BONDS leg      : per row, run-length (u64) then that many ints ]
- *   [ ragged EXCLUSIONS leg : per row, run-length (u64) then that many ints ]
+ *   [ header : row count (u64), peeked by the receiver to reserve rows ]
+ *   [ per row, the fixed-width legs POSITION, MOMENTUM, PROPRTS, FORCE ]
+ *   [ ragged BONDS leg      : per row, run length (u64) then the ints ]
+ *   [ ragged EXCLUSIONS leg : per row, run length (u64) then the ints ]
  *
- * The ghost flag (@c Particle::l.ghost) is deliberately OMITTED: a migrating
- * particle is never a ghost. @ref MigrationPack::unpack_rows asserts this
- * precondition holds.
- *
- * The RATTLE correction is omitted (as in @c Particle::serialize): it is a
- * per-iteration scratch recomputed on the owning rank post-migration.
- *
- * The covered field set is IDENTICAL to @ref ParticleStore::assign_row /
- * @ref ParticleStore::copy_row (see the sync note in ParticleStore.cpp), minus
- * the RATTLE correction. The maximal-population round-trip unit test enforces
- * completeness.
+ * The field set matches @ref ParticleStore::copy_row, minus the ghost flag
+ * (migrating particles are never ghosts) and the RATTLE correction
+ * (per-iteration scratch).
  */
 
 #include "particle_store/ParticleStore.hpp"
@@ -71,29 +48,20 @@ namespace MigrationPack {
 
 /**
  * @brief Exact byte size @ref pack_rows will produce for @p rows of @p store.
- *
- * A constant fixed part per row (the enabled fixed-width legs, determined at
- * compile time by the ifdef config) plus the row-count header (u64) and the
- * ragged bond/exclusion actuals summed over @p rows.
  */
 std::size_t packed_size(ParticleStore const &store, std::span<int const> rows);
 
 /**
- * @brief Pack @p rows of @p store into @p buffer (native-endian POD memcpy).
- *
- * @p buffer is resized to @ref packed_size and fully overwritten.
+ * @brief Pack @p rows of @p store into @p buffer, resized to
+ * @ref packed_size.
  */
 void pack_rows(ParticleStore const &store, std::span<int const> rows,
                std::vector<char> &buffer);
 
 /**
- * @brief Unpack a buffer produced by @ref pack_rows into consecutive store
- * rows.
- *
- * Writes the unpacked rows into @p store starting at @p first_row (so
- * @c first_row .. first_row + count - 1 must be valid, allocated rows -- the
- * caller sizes the store). Returns the number of rows unpacked (the row-count
- * header).
+ * @brief Unpack a buffer produced by @ref pack_rows into consecutive rows
+ * starting at @p first_row. The rows must already exist.
+ * @return Number of rows unpacked.
  */
 std::size_t unpack_rows(ParticleStore &store, int first_row,
                         std::vector<char> const &buffer);

@@ -220,23 +220,16 @@ public:
   bool empty() const { return m_storage.empty(); }
 
   /**
-   * @brief Read-only access to the flat integer storage run.
+   * @brief Read-only access to the flat integer storage.
    *
-   * The bond list is internally a single contiguous @c compact_vector<int>
-   * (see the class doc). The per-field migration pack (@ref MigrationPack)
-   * serializes/deserializes this run verbatim as a length-prefixed ragged leg,
-   * so it needs the raw storage rather than the bond-by-bond view iteration.
-   * The layout is an implementation detail of this class; only the migration
-   * pack (which round-trips it through @ref replace_storage) relies on it.
+   * Used by the migration pack to serialize the bond list verbatim.
    */
   storage_type const &storage() const { return m_storage; }
 
   /**
-   * @brief Overwrite the flat integer storage run wholesale.
+   * @brief Overwrite the flat integer storage.
    *
-   * Counterpart of @ref storage() for the migration pack's unpack side: the
-   * received run is a byte-for-byte copy of a sender's @ref storage(), so it is
-   * already in the valid internal representation and needs no re-parsing.
+   * @p storage must come from @ref storage() of another bond list.
    */
   void replace_storage(storage_type storage) { m_storage = std::move(storage); }
 

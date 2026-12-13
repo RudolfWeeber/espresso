@@ -45,10 +45,7 @@ constexpr inline bool get_nth_bit(uint8_t const bitfield,
 }
 } // namespace detail
 
-// ParticleParametersSwimming, ThermalStonerWohlfarthParameters and
-// VirtualSitesRelativeParameters (the cold parameter PODs) are defined in
-// particle_store/ParticleParameters.hpp so that both this header and
-// ParticleStore can name the complete types.
+// The cold parameter PODs are defined in particle_store/ParticleParameters.hpp.
 
 /** Properties of a particle which are not supposed to
  *  change during the integration, but have to be known
@@ -56,14 +53,8 @@ constexpr inline bool get_nth_bit(uint8_t const bitfield,
  *  needed in the interaction calculation, but are just copies of
  *  particles stored on different nodes.
  *
- *  These parameter fields are not @ref Particle members; they live only in the
- *  @ref ParticleStore columns / host sidecars (single ownership).
- *  @ref ParticleProperties is retained purely as a type anchor: several call
- *  sites name its field types via @c decltype(ParticleProperties::identity)
- *  etc., the @c ParticleProperties::VirtualSitesRelativeParameters member
- *  typedef keeps the script-interface spelling compiling, and the standalone
- *  properties-serialization unit test exercises it. It is neither a member of
- *  @ref Particle nor part of @ref Particle serialization.
+ *  Not a member of @ref Particle; the data lives in @ref ParticleStore.
+ *  Call sites use it to name field types.
  */
 struct ParticleProperties {
   /** unique identifier for the particle. */
@@ -141,10 +132,7 @@ struct ParticleProperties {
 #endif
 
 #ifdef ESPRESSO_VIRTUAL_SITES_RELATIVE
-  /** @see ::VirtualSitesRelativeParameters (defined in
-   *  particle_store/ParticleParameters.hpp). Kept as a member typedef so that
-   *  the spelling @c ParticleProperties::VirtualSitesRelativeParameters used by
-   *  the script interface keeps compiling. */
+  /** @see ::VirtualSitesRelativeParameters */
   using VirtualSitesRelativeParameters = ::VirtualSitesRelativeParameters;
   VirtualSitesRelativeParameters vs_relative;
 #endif // ESPRESSO_VIRTUAL_SITES_RELATIVE
@@ -236,11 +224,8 @@ struct ParticleProperties {
 
 /** Positional information on a particle. Information that is
  *  communicated to calculate interactions with ghost particles.
- *
- *  The position, image box, quaternion and position-at-last-time-step fields
- *  live in the @ref ParticleStore columns (single ownership). This empty struct
- *  is retained as the ghost-transfer documentation anchor referenced in
- *  ghosts.hpp; it is neither a member of @ref Particle nor serialized.
+ *  The data lives in @ref ParticleStore; this struct is a documentation
+ *  anchor for ghosts.hpp.
  */
 struct ParticlePosition {};
 
@@ -290,57 +275,32 @@ struct ParticleForce {
 
 /** Momentum information on a particle. Information communicated to calculate
  *  velocity-dependent interactions with ghost particles.
- *
- *  The velocity and angular-velocity fields live in the @ref ParticleStore
- *  columns (single ownership). This empty struct is retained as the
- *  ghost-transfer documentation anchor referenced in ghosts.hpp; it is neither
- *  a member of @ref Particle nor serialized.
+ *  The data lives in @ref ParticleStore; this struct is a documentation
+ *  anchor for ghosts.hpp.
  */
 struct ParticleMomentum {};
 
 #ifdef ESPRESSO_BOND_CONSTRAINT
-/** The position/velocity RATTLE correction lives in a @ref ParticleStore
- *  observable column (single ownership); it is neither a member of @ref
- *  Particle nor serialized. The RATTLE ghost wire archives one
- *  @ref Utils::Vector3d (24 B) directly via @ref Particle::rattle_correction().
- *
- *  This empty struct is retained purely as the doxygen anchor for
- *  @ref GHOSTTRANS_RATTLE in ghosts.hpp, parallel to @ref ParticleMomentum for
- *  GHOSTTRANS_MOMENTUM; removing it would dangle those cross-references.
+/** Position/velocity RATTLE correction. The data lives in
+ *  @ref ParticleStore; this struct is a documentation anchor for ghosts.hpp.
  */
 struct ParticleRattle {};
 #endif
 
-/** @brief Non-owning VIEW of one particle stored in a @ref ParticleStore.
+/** @brief Non-owning view of one particle stored in a @ref ParticleStore.
  *
- *  @ref Particle is a two-word view {store pointer, store row}; ALL per-field
- *  data lives in the @ref ParticleStore columns / host sidecars (single
- *  ownership). A @c Particle never carries data: every accessor is an
- *  unconditional store read at @c m_store_row, guarded (in debug builds) by
- *  @c assert(m_particle_store != nullptr). Cross-rank migration and the
- *  head-node fetch cache transfer data per field (see
- *  particle_store/MigrationPack) sourced/sunk directly from store columns.
- *
- *  A default-constructed @c Particle is an UNBOUND view (null store, row -1);
- *  it must be bound via @ref attach_to_store (or produced by
- *  @ref ParticleStore::make_view) before any accessor is used. Copying a
- *  @c Particle copies the two handle words -- two views over the SAME row alias
- *  the same columns (they do not snapshot). The
- *  constexpr-when-a-feature-is-disabled accessors keep their static fallbacks
- *  (there is no column when the feature is off, so nothing to read).
+ *  A view is a store pointer and a row; all data lives in the store.
+ *  A default-constructed view is unbound and must be attached before use.
+ *  Copies alias the same row.
  */
 struct Particle { // NOLINT(bugprone-exception-escape)
 private:
-  /** The store this view reads/writes; null while unbound. Rank-local; never
-   *  serialized. */
+  /** The store this view reads/writes; null while unbound. */
   ParticleStore *m_particle_store = nullptr;
   /** Row of this particle in @c m_particle_store; -1 while unbound. */
   int m_store_row = -1;
 
-  /** Static fallbacks for the constexpr-when-disabled parameter accessors.
-   *  When the feature is off there is no ParticleStore column; the accessor
-   *  returns a reference to this immutable default so the read-only accessor
-   *  keeps its constexpr semantics. */
+  /** Defaults returned by accessors of compiled-out features. */
 #ifndef ESPRESSO_MASS
   static constexpr double mass_fallback{1.0};
 #endif
@@ -431,12 +391,8 @@ public:
     return m_particle_store->force_value(m_store_row);
   }
 
-  /** @brief Whether this is a ghost particle.
-   *
-   *  Ghost-ness is STRUCTURAL. The store lays out local rows @c [0, n_local)
-   *  first and ghost rows @c [n_local, n_total) after, so a view is a ghost iff
-   *  its row is in the ghost suffix. This is the sole source of truth; it
-   *  requires an attached view (asserted). */
+  /** @brief Whether this is a ghost particle, i.e. its row is past the
+   *  local rows of the store. */
   bool is_ghost() const {
     assert(m_particle_store != nullptr);
     return static_cast<std::size_t>(m_store_row) >=
@@ -567,9 +523,6 @@ public:
   auto calc_dip() const { return calc_director() * dipm(); }
 #endif
 #ifdef ESPRESSO_THERMAL_STONER_WOHLFARTH
-  // The Stoner-Wohlfarth parameters live in the ParticleStore host sidecar (a
-  // whole POD indexed by store row). The accessors return a reference into it;
-  // the individual-field accessors then reference into that.
   ThermalStonerWohlfarthParameters &magnetodynamics() {
     assert(m_particle_store != nullptr);
     return m_particle_store->magnetodynamics(m_store_row);
@@ -673,9 +626,6 @@ public:
   }
 #endif // ESPRESSO_VIRTUAL_SITES_RELATIVE
 #ifdef ESPRESSO_THERMOSTAT_PER_PARTICLE
-  // gamma/gamma_rot: element reference (double&) when isotropic, or a
-  // VectorReference when ESPRESSO_PARTICLE_ANISOTROPY selects per-axis
-  // friction; const returns a value.
 #ifdef ESPRESSO_PARTICLE_ANISOTROPY
   Utils::Vector3d gamma() const {
     assert(m_particle_store != nullptr);
@@ -727,11 +677,8 @@ public:
     return m_particle_store->ext_flag(m_store_row);
   }
   bool has_fixed_coordinates() const { return static_cast<bool>(fixed()); }
-  /** @brief Raw fixed-coordinate bitfield, by value.
-   *  Hot integrator loops read this ONCE per particle and bit-test locally
-   *  instead of calling @ref is_fixed_along (which re-reads the ParticleStore
-   *  ext_flag column on every axis). Bit @c axis set means the coordinate is
-   *  fixed. */
+  /** @brief Fixed-coordinate bitfield; bit @c axis set means fixed. Lets hot
+   *  loops read the column once instead of per axis. */
   std::uint8_t fixed_flags_byte() const { return fixed(); }
   bool is_fixed_along(unsigned int const axis) const {
     assert(axis <= 2u);
@@ -779,10 +726,7 @@ public:
     assert(m_particle_store != nullptr);
     return m_particle_store->position_last_time_step_reference(m_store_row);
   }
-  // RATTLE/SHAKE correction: a ParticleStore observable column (structurally
-  // like force). It is per-iteration SHAKE scratch -- never persisted, never
-  // migrated, never checkpointed -- so the accessor is attached-only (asserts a
-  // store), exactly like force().
+  // Per-iteration RATTLE scratch; not serialized.
   VectorReference rattle_correction() {
     assert(m_particle_store != nullptr);
     return m_particle_store->rattle_correction_reference(m_store_row);
@@ -808,10 +752,7 @@ public:
 #endif
 };
 
-// A Particle is a two-word view {ParticleStore* + int row}. sizeof therefore
-// collapses to a pointer, an int, and the alignment padding between them
-// (8 + 4 + 4 = 16 on LP64). The assertion documents and pins this ABI so a
-// stray data member can never sneak back in.
+// Particle is a view; it must not grow data members.
 static_assert(sizeof(Particle) <= 2u * sizeof(void *),
               "Particle must be a two-word view (store pointer + row)");
 

@@ -51,11 +51,6 @@
  *  See @cite sonnenschein85a. Please note that ESPResSo uses scalar-first
  *  notation for quaternions, while @cite sonnenschein85a uses scalar-last
  *  notation.
- *
- *  Value-parameter form. The VV-rotation column kernel reads the
- *  quaternion / omega / rinertia / torque / rotation columns into locals once
- *  and passes them here. The arithmetic and the per-axis @c can_rotate_around
- *  branch (a bit-test on the rotation byte) operate on the passed values.
  *  @param[in]  quaternion   Particle quaternion
  *  @param[in]  omega        Particle angular velocity (already axis-masked)
  *  @param[in]  rinertia     Particle rotational inertia
@@ -130,9 +125,8 @@ define_Qdd(Utils::Quaternion<double> const &quaternion,
  *  notation.
  *
  *  For very high angular velocities (e.g. if the product of @p time_step
- *  with the largest component of @c omega (accessible via @ref
- * Particle::omega()) is superior to ~2.0) and for @p time_step superior or
- * equal to unity, the calculation might fail.
+ *  with the largest component of @p omega is superior to ~2.0) and for
+ *  @p time_step superior or equal to unity, the calculation might fail.
  *
  *  \todo implement for fixed_coord_flag
  */
@@ -147,12 +141,7 @@ void propagate_omega_quat_values(Utils::Quaternion<double> &quat,
   Utils::Quaternion<double> Qd{}, Qdd{};
   Utils::Vector3d S{}, Wd{};
 
-  // Clear rotational velocity for blocked rotation axes. The masked omega MUST
-  // be the value define_Qdd sees (particles with a blocked axis carrying
-  // non-zero omega must see the zeroed component during quaternion-derivative
-  // computation) -- the caller writes this masked value back to the omega
-  // column before define_Qdd runs, reproduced here by masking the local omega
-  // before the define_Qdd call below.
+  // Clear rotational velocity for blocked rotation axes.
   omega = Utils::mask(rotation, omega);
 
   define_Qdd(quat, omega, rinertia, torque, rotation, Qd, Qdd, S, Wd);
@@ -209,10 +198,7 @@ void convert_torque_propagate_omega_values(Utils::Vector3d &omega,
   }
 }
 
-// View-form wrappers over the value cores above. Retained for the non-column
-// callers (symplectic-Euler rotation, which stays on the view path). They read
-// the columns via the Particle view, run the shared value core, and write the
-// results back -- bitwise identical to the pre-8a bodies.
+// Particle-view wrappers over the value functions above.
 void propagate_omega_quat_particle(Particle &p, double time_step) {
   assert(p.can_rotate());
   Utils::Quaternion<double> quat = p.quat();
@@ -220,9 +206,7 @@ void propagate_omega_quat_particle(Particle &p, double time_step) {
   Utils::Vector3d const rinertia = p.rinertia();
   Utils::Vector3d const torque = p.torque();
   auto const rotation = p.rotation();
-  // Masked omega write-back BEFORE the quaternion-derivative step (the omega
-  // column must carry the masked value when define_Qdd reads it in the pre-8a
-  // body); the value core re-masks the local, so the arithmetic matches.
+  // The masked omega must be written back before the quaternion update.
   p.omega() = Utils::mask(rotation, omega);
   propagate_omega_quat_values(quat, omega, rinertia, torque, rotation,
                               time_step);

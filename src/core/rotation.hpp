@@ -44,13 +44,8 @@
 #include <limits>
 #include <utility>
 
-/** @brief Propagate angular velocities and update quaternions (value form).
- *
- *  VV-rotation column-kernel core: operates on quaternion / omega value
- *  references (in/out) plus rinertia / torque / rotation values read from
- *  the store columns by the caller. The omega is axis-masked internally
- *  before the quaternion-derivative step; the caller writes the masked omega
- *  back to the column BEFORE this runs (see the VV-rotation kernel below).
+/** @brief Propagate angular velocities and update quaternions.
+ *  @p omega is axis-masked before the quaternion update.
  */
 void propagate_omega_quat_values(Utils::Quaternion<double> &quat,
                                  Utils::Vector3d &omega,
@@ -58,20 +53,16 @@ void propagate_omega_quat_values(Utils::Quaternion<double> &quat,
                                  Utils::Vector3d const &torque,
                                  std::uint8_t rotation, double time_step);
 
-/** @brief Convert torques and propagate angular velocities (value form).
- *
- *  VV-rotation column-kernel core. The caller has ALREADY converted the torque
- *  to the body frame and applied the fix (via
- *  @ref convert_torque_to_body_frame_apply_fix) and passes that torque here.
+/** @brief Propagate angular velocities.
+ *  @p torque must already be in the body frame with the fix applied.
  */
 void convert_torque_propagate_omega_values(Utils::Vector3d &omega,
                                            Utils::Vector3d const &rinertia,
                                            Utils::Vector3d const &torque,
                                            double time_step);
 
-/** @brief Propagate angular velocities and update quaternions on a particle.
- *  View-form wrapper over @ref propagate_omega_quat_values; retained for the
- *  symplectic-Euler rotation path (still on the view path).
+/** @brief Propagate angular velocities and update quaternions on a
+ *  particle.
  */
 void propagate_omega_quat_particle(Particle &p, double time_step);
 
@@ -91,9 +82,7 @@ inline Utils::Vector3d convert_vector_space_to_body(const Particle &p,
   return rotation_matrix(quaternion).transposed() * v;
 }
 
-// Value-parameter overloads of the frame-conversion routines: the Brownian
-// column kernels have the quaternion in a local (read from the column once) so
-// they pass it directly instead of a Particle view.
+// Overloads taking the quaternion by value
 inline Utils::Vector3d
 convert_vector_body_to_space(Utils::Quaternion<double> const &quat,
                              const Utils::Vector3d &vec) {
@@ -171,12 +160,7 @@ local_rotate_particle_body(Particle const &p,
   return Utils::Quaternion<double>(p.quat());
 }
 
-/** @brief Value-parameter overload of @ref local_rotate_particle_body.
- *
- *  The Brownian rotation column kernel has the quaternion and the rotation
- *  bitfield in locals (read from the columns once) and passes them directly.
- *  The Particle-view overload is retained for other callers.
- */
+/** @brief Overload of @ref local_rotate_particle_body taking values. */
 inline Utils::Quaternion<double> local_rotate_particle_body(
     Utils::Quaternion<double> const &quat, std::uint8_t const rotation,
     const Utils::Vector3d &axis_body_frame, const double phi) {
@@ -206,13 +190,8 @@ inline void convert_torque_to_body_frame_apply_fix(Particle &p) {
   torque_ref = mask(p.rotation(), torque);
 }
 
-/** @brief Value-parameter overload of @ref
- * convert_torque_to_body_frame_apply_fix.
- *
- *  Converts the space-frame @p torque to the body frame using @p quat and
- *  applies the rotation-axis fix, returning the masked body-frame torque.
- *  The column kernel reads quat / torque / rotation from the store columns
- *  and writes the result back.
+/** @brief Convert a space-frame torque to the body frame and apply the
+ *  rotation-axis fix.
  */
 inline Utils::Vector3d
 convert_torque_to_body_frame_apply_fix(Utils::Quaternion<double> const &quat,
@@ -222,11 +201,7 @@ convert_torque_to_body_frame_apply_fix(Utils::Quaternion<double> const &quat,
   return mask(rotation, torque_body);
 }
 
-// -- VV-rotation column kernels -------------------------------------------
-// The caller (integrator_step_1 / _2) hoists the quaternion / angular-velocity
-// / rinertia / torque / rotation *_view() handles ONCE and calls these per-row
-// kernels. Columns are read into locals, the value-form cores run the math,
-// and results are written back.
+// Velocity Verlet rotation kernels operating on one store row
 
 template <class QuatView, class OmegaView, class RinertiaView, class TorqueView,
           class RotationView>
@@ -258,11 +233,7 @@ inline void velocity_verlet_rotator_1_kernel(QuatView const &quat_view,
   auto const torque =
       convert_torque_to_body_frame_apply_fix(quat, torque_lab, rotation);
 
-  // The masked omega must be written back to the column BEFORE the quaternion
-  // update. propagate_omega_quat_values masks the local omega first, so
-  // writing that masked value back here establishes the correct ordering;
-  // the value core then finishes the omega/quaternion propagation on the same
-  // local.
+  // The masked omega must be written back before the quaternion update.
   auto const omega_masked = Utils::mask(rotation, omega);
   for (unsigned int j = 0u; j < 3u; ++j)
     omega_view(row, j) = omega_masked[j];

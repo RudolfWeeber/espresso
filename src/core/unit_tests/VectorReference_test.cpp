@@ -83,8 +83,7 @@ BOOST_FIXTURE_TEST_CASE(proxy_copies_alias_the_same_row, ColumnFixture) {
 BOOST_FIXTURE_TEST_CASE(copy_assignment_copies_values, ColumnFixture) {
   row(0) = Utils::Vector3d{1., 2., 3.};
   row(1) = Utils::Vector3d{4., 5., 6.};
-  // Copy-assignment must write VALUES through, not rebind: storage of row 0
-  // changes to row 1's values, and row 1 itself is unchanged.
+  // Copy-assignment writes values through; it does not rebind.
   row(0) = row(1);
   BOOST_CHECK_EQUAL(storage[0], 4.); // x0 <- x1
   BOOST_CHECK_EQUAL(storage[4], 5.); // y0 <- y1
@@ -93,7 +92,7 @@ BOOST_FIXTURE_TEST_CASE(copy_assignment_copies_values, ColumnFixture) {
   BOOST_CHECK_EQUAL(storage[1], 4.); // x1
   BOOST_CHECK_EQUAL(storage[5], 5.); // y1
   BOOST_CHECK_EQUAL(storage[9], 6.); // z1
-  // writing through row(0) afterwards must not touch row 1 (proved distinct)
+  // writing through row(0) afterwards must not touch row 1
   row(0) = Utils::Vector3d{0., 0., 0.};
   BOOST_CHECK_EQUAL(storage[1], 4.); // x1 still row 1's value
 }
@@ -111,12 +110,9 @@ BOOST_FIXTURE_TEST_CASE(chained_copy_assignment, ColumnFixture) {
   BOOST_CHECK_EQUAL(storage[8], 3.); // z0
 }
 
-// ---------------------------------------------------------------------------
 // IntegerVectorReference tests (BasicVectorReference<int>)
-// ---------------------------------------------------------------------------
 
-// simulate a component-major int column with 4 rows:
-// memory is [x0 x1 x2 x3 | y0 y1 y2 y3 | z0 z1 z2 z3], stride 4
+// component-major int column with 4 rows, stride 4
 struct IntColumnFixture {
   std::array<int, 12> storage{};
   static constexpr std::size_t stride = 4;
@@ -155,13 +151,9 @@ BOOST_FIXTURE_TEST_CASE(int_subscript_read_write, IntColumnFixture) {
   BOOST_CHECK_EQUAL(storage[11], 9); // z3
 }
 
-// ---------------------------------------------------------------------------
 // QuaternionReference tests
-// ---------------------------------------------------------------------------
 
-// simulate a component-major double column for quaternions with 4 rows:
-// memory is [w0 w1 w2 w3 | x0 x1 x2 x3 | y0 y1 y2 y3 | z0 z1 z2 z3],
-// stride 4
+// component-major double column for quaternions with 4 rows, stride 4
 struct QuatColumnFixture {
   std::array<double, 16> storage{};
   static constexpr std::size_t stride = 4;

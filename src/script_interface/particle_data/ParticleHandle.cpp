@@ -144,7 +144,6 @@ template <typename T, class F>
 T ParticleHandle::get_particle_property(F const &fun) const {
   auto &cell_structure = get_cell_structure()->get_cell_structure();
   auto const &comm = context()->get_comm();
-  // get_real_particle returns a by-value optional view.
   auto const ptr = get_real_particle(comm, m_pid, cell_structure);
   std::optional<T> ret;
   if (not ptr) {
@@ -166,7 +165,6 @@ template <class F>
 void ParticleHandle::set_particle_property(F const &fun) const {
   auto &cell_structure = get_cell_structure()->get_cell_structure();
   auto const &comm = context()->get_comm();
-  // mutable optional view -- fun() writes through it.
   auto ptr = get_real_particle(comm, m_pid, cell_structure);
   if (ptr) {
     fun(*ptr);
@@ -242,8 +240,6 @@ ParticleHandle::ParticleHandle() {
        }},
       {"v",
        [this](Variant const &value) {
-         // v() returns a write-through proxy (not an lvalue reference),
-         // so assign through it explicitly instead of via a member setter.
          set_particle_property([&value](Particle &p) {
            p.v() = get_value<Utils::Vector3d>(value);
          });
@@ -251,8 +247,6 @@ ParticleHandle::ParticleHandle() {
        [this]() { return get_particle_data(m_pid).v(); }},
       {"f",
        [this](Variant const &value) {
-         // force() returns a write-through proxy (not an lvalue reference),
-         // so assign through it explicitly instead of via a member setter.
          set_particle_property([&value](Particle &p) {
            p.force() = get_value<Utils::Vector3d>(value);
          });
@@ -293,8 +287,7 @@ ParticleHandle::ParticleHandle() {
        [this](Variant const &value) {
          set_particle_property([&value](Particle &p) {
            auto const dip = get_value<Utils::Vector3d>(value);
-           // quat() is a write-through proxy returned by value; it
-           // cannot be an std::tie target. Assign through it explicitly.
+           // quat() returns a proxy, which cannot be a std::tie target.
            auto const [quat, dipm] = convert_dip_to_quat(dip);
            p.quat() = quat;
            p.dipm() = dipm;
@@ -310,9 +303,6 @@ ParticleHandle::ParticleHandle() {
 #ifdef ESPRESSO_DIPOLE_FIELD_TRACKING
       {"dip_fld",
        [this](Variant const &value) {
-         // dip_fld() returns a write-through proxy (not an lvalue reference)
-         // once the dipole field moves into the ParticleStore columns, so
-         // assign through it explicitly instead of via a member setter.
          set_particle_property([&value](Particle &p) {
            p.dip_fld() = get_value<Utils::Vector3d>(value);
          });
@@ -380,8 +370,6 @@ ParticleHandle::ParticleHandle() {
        [this]() { return quat2vector(get_particle_data(m_pid).quat()); }},
       {"omega_body",
        [this](Variant const &value) {
-         // omega() returns a write-through proxy (not an lvalue reference),
-         // so assign through it explicitly instead of via a member setter.
          set_particle_property([&value](Particle &p) {
            p.omega() = get_value<Utils::Vector3d>(value);
          });
@@ -414,7 +402,6 @@ ParticleHandle::ParticleHandle() {
        }},
       {"torque_lab",
        [this](Variant const &value) {
-         // torque() returns a write-through proxy, so assign through it.
          set_particle_property([&value](Particle &p) {
            p.torque() = get_value<Utils::Vector3d>(value);
          });
@@ -424,9 +411,6 @@ ParticleHandle::ParticleHandle() {
 #ifdef ESPRESSO_ROTATIONAL_INERTIA
       {"rinertia",
        [this](Variant const &value) {
-         // rinertia() returns a write-through proxy (not an lvalue reference)
-         // once the rotational inertia moves into the ParticleStore columns, so
-         // assign through it explicitly instead of via a member setter.
          set_particle_property([&value](Particle &p) {
            p.rinertia() = get_value<Utils::Vector3d>(value);
          });
@@ -436,9 +420,6 @@ ParticleHandle::ParticleHandle() {
 #ifdef ESPRESSO_LB_ELECTROHYDRODYNAMICS
       {"mu_E",
        [this](Variant const &value) {
-         // mu_E() returns a write-through proxy (not an lvalue reference) once
-         // the electrophoretic mobility moves into the ParticleStore columns,
-         // so assign through it explicitly instead of via a member setter.
          set_particle_property([&value](Particle &p) {
            p.mu_E() = get_value<Utils::Vector3d>(value);
          });
@@ -462,9 +443,6 @@ ParticleHandle::ParticleHandle() {
        }},
       {"ext_force",
        [this](Variant const &value) {
-         // ext_force() returns a write-through proxy (not an lvalue reference)
-         // once the external force moves into the ParticleStore columns, so
-         // assign through it explicitly instead of via a member setter.
          set_particle_property([&value](Particle &p) {
            p.ext_force() = get_value<Utils::Vector3d>(value);
          });
@@ -473,9 +451,6 @@ ParticleHandle::ParticleHandle() {
 #ifdef ESPRESSO_ROTATION
       {"ext_torque",
        [this](Variant const &value) {
-         // ext_torque() returns a write-through proxy (not an lvalue reference)
-         // once the external torque moves into the ParticleStore columns, so
-         // assign through it explicitly instead of via a member setter.
          set_particle_property([&value](Particle &p) {
            p.ext_torque() = get_value<Utils::Vector3d>(value);
          });
@@ -486,11 +461,6 @@ ParticleHandle::ParticleHandle() {
 #ifdef ESPRESSO_THERMOSTAT_PER_PARTICLE
       {"gamma",
        [this](Variant const &value) {
-         // gamma() returns a write-through proxy (Vector3d,
-         // PARTICLE_ANISOTROPY) or an lvalue reference (double) once the
-         // friction coefficient moves into the ParticleStore columns, so assign
-         // through it explicitly. get_gamma_safe() yields the config-matching
-         // value type.
          auto const gamma = get_gamma_safe(value);
          set_particle_property([&gamma](Particle &p) { p.gamma() = gamma; });
        },
@@ -498,9 +468,6 @@ ParticleHandle::ParticleHandle() {
 #ifdef ESPRESSO_ROTATION
       {"gamma_rot",
        [this](Variant const &value) {
-         // gamma_rot() returns a write-through proxy (Vector3d) or an lvalue
-         // reference (double) once the rotational friction coefficient moves
-         // into the ParticleStore columns, so assign through it explicitly.
          auto const gamma_rot = get_gamma_safe(value);
          set_particle_property(
              [&gamma_rot](Particle &p) { p.gamma_rot() = gamma_rot; });

@@ -106,25 +106,16 @@ private:
     return (m_cell == (rhs.m_cell)) && (m_part == rhs.m_part);
   }
 
-  // True iff the inner particle iterator exposes the store-handle accessors of
-  // @ref RowParticleIterator -- i.e. the production Cell::particles() iterator.
-  // Generic/mock cell iterators (unit tests) do not, and take the plain
-  // fallback below.
+  // Whether the inner iterator exposes its store and row. Mock cell iterators
+  // in unit tests do not.
   static constexpr bool rebindable_part =
       requires(particle_iterator const &it) {
         it.current_store();
         it.current_row();
       };
 
-  // Rebind this iterator's OWN reused view to the current (store, row) and
-  // hand back a reference to it. Going through m_part's own dereference would
-  // materialise/rebind the inner RowParticleIterator's cache instead, and that
-  // inner iterator is REPLACED wholesale at every cell boundary (increment()
-  // reassigns m_part), so its cache would be reconstructed once per cell --
-  // costly when cells hold few particles. Keeping the view here means it
-  // survives cell boundaries and is only ever rebound (two handle-field
-  // writes). For non-rebindable (mock) cell iterators this falls back to the
-  // plain by-reference dereference.
+  // Rebind this iterator's own view rather than the inner iterator's, which
+  // is replaced at every cell boundary and would rebuild its view per cell.
   auto &dereference() const {
     if constexpr (rebindable_part) {
       auto &self = const_cast<ParticleIterator &>(*this);
@@ -139,10 +130,6 @@ private:
     }
   }
 
-  /** This iterator's reused view; rebound per dereference, never copied per
-   *  element (see @c dereference), for the production rebindable path. Unused
-   *  (and default-empty) on the generic fallback path. Mutable so the const
-   *  dereference (boost iterator_facade contract) can rebind the
-   *  logically-transient cache. */
+  /** View rebound on each dereference; unused for mock iterators. */
   mutable std::optional<detail::particle_t<BidirectionalIterator>> m_view;
 };

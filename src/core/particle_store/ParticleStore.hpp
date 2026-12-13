@@ -44,37 +44,20 @@ struct Particle; // attach_to_store is defined in Particle.hpp
 /**
  * @brief Array-based particle storage (structure of arrays).
  *
- * Owns per-particle quantities in a single index space: local particles
- * first (cell-traversal order), ghosts appended. Vector/quaternion fields are
- * component-major (@ref StateVectorLayout) Kokkos columns by default; the
- * remaining scalar and cold parameters live in scalar columns and host
- * sidecars. The columns are the source of truth for attached particles.
- *
- * Rebuild protocol: mark_dirty() on any topology change; the owner
- * (CellStructure) later renumbers the rows via @ref permute_rebuild (or the
- * standalone @ref begin_rebuild / @ref assign_row / @ref finish_rebuild fills).
- * A rebuild preserves surviving rows by their old row index and seeds
- * genuinely-new rows to the new-particle defaults (@ref seed_default_row).
- * Rebuilds are purely rank-local (no MPI).
+ * Rows hold local particles first (cell-traversal order), then ghosts.
+ * The columns are the source of truth for attached particles.
+ * mark_dirty() on topology changes; the owner (CellStructure) then renumbers
+ * rows via @ref permute_rebuild or @ref begin_rebuild / @ref assign_row /
+ * @ref finish_rebuild. Rebuilds are rank-local.
  */
 class ParticleStore {
 public:
   /**
    * @brief Memory layout of the vector/quaternion state columns.
    *
-   * COMPONENT-MAJOR (LayoutLeft): each component's values are contiguous
-   * across particles. This is the default; it measures slightly faster
-   * (order-balanced A/B: p3m 4-rank -1.7%, p3m 1-rank -1.3%, lj 1-rank and
-   * 4-rank -0.5%, lj-omp neutral) because per-field ghost exchange and column
-   * kernels leave no gather-dominated paths that would favour particle-major,
-   * and per-component ghost legs benefit from contiguity. Component-major is
-   * also the coalescing-friendly layout for device-resident GPU work.
-   *
-   * Particle-major (LayoutRight) remains selectable with
-   * -DESPRESSO_PARTICLE_STORE_PARTICLE_MAJOR for A/B on identical sources; all
-   * column access is layout-agnostic (typed views, (row, component) indexing,
-   * stride-carrying contexts/proxies) and trajectories are bitwise-identical
-   * under either layout.
+   * Component-major (LayoutLeft) by default; particle-major (LayoutRight)
+   * with -DESPRESSO_PARTICLE_STORE_PARTICLE_MAJOR. All column access must
+   * stay layout-agnostic.
    */
 #ifdef ESPRESSO_PARTICLE_STORE_PARTICLE_MAJOR
   using StateVectorLayout = Kokkos::LayoutRight;
@@ -86,15 +69,10 @@ public:
   using QuaternionColumn = Kokkos::DualView<double *[4], StateVectorLayout>;
   using ScalarColumn = Kokkos::DualView<double *>;
   using ShortColumn = Kokkos::DualView<short *>;
-  // Parameter scalar columns: int-typed (id/mol_id/type/propagation) and
-  // uint8-typed bitfields (rotation/ext_flag).
   using IntScalarColumn = Kokkos::DualView<int *>;
   using Uint8Column = Kokkos::DualView<std::uint8_t *>;
 
-  // Per-particle friction (gamma/gamma_rot): scalar when isotropic, a 3-vector
-  // column when ESPRESSO_PARTICLE_ANISOTROPY selects per-axis friction. The
-  // value type and column follow the same switch as the
-  // ParticleProperties::gamma member (see Particle.hpp).
+  // Friction type follows ParticleProperties::gamma (Particle.hpp).
 #ifdef ESPRESSO_PARTICLE_ANISOTROPY
   using GammaValue = Utils::Vector3d;
   using GammaColumn = Column;
@@ -114,23 +92,15 @@ public:
   }
 
   void mark_dirty() { m_dirty = true; }
-  /** @brief Monotonic row-assignment generation; bumped by finish_rebuild.
-   *  Consumers may cache row-derived data (e.g. ghost-communication row
-   *  ranges) tagged with this value and reuse it while it is unchanged. */
+  /** @brief Row-assignment generation, bumped by finish_rebuild.
+   *  Row-derived caches stay valid while it is unchanged. */
   std::uint64_t generation() const { return m_generation; }
   bool is_dirty() const { return m_dirty; }
 
   // -- mid-epoch pending removal --------------------------------------------
-  // Cells are contiguous (offset, count) ranges, so a row cannot be
-  // swap-removed from a cell between rebuilds (a range has no shuffling op). A
-  // removal instead marks the store row PENDING-REMOVED here: iteration
-  // (@ref RowParticleRange / @ref CellRowSpan) skips such rows immediately, and
-  // the next permutation rebuild resolves it by NOT including the row in the
-  // permutation (the row is dropped). The mask is indexed by store row and is
-  // cleared on every rebuild (begin_rebuild / permute_rebuild size it fresh and
-  // finish_rebuild leaves it all-clear for the new generation). Invariant:
-  // iteration must not see a removed particle before the rebuild renumbers
-  // rows.
+  // Cells are contiguous row ranges, so removal between rebuilds only marks
+  // the row; iteration skips marked rows and the next rebuild drops them.
+  // The mask is cleared on every rebuild.
   void mark_pending_removal(int const row) {
     assert(row >= 0 and static_cast<std::size_t>(row) < number_of_particles());
     if (m_pending_removal[static_cast<std::size_t>(row)] == char{0}) {
@@ -142,11 +112,8 @@ public:
     assert(row >= 0 and static_cast<std::size_t>(row) < number_of_particles());
     return m_pending_removal[static_cast<std::size_t>(row)] != char{0};
   }
-  /** @brief Whether ANY row is marked pending-removal. O(1). Removal marks
-   *  only exist between a particle removal and the next rebuild; on every
-   *  steady-state iteration path this is false, letting iterators skip the
-   *  per-element mask load (measured at ~40% of the Verlet-build slot on the
-   *  lj benchmark when checked per candidate). */
+  /** @brief Whether any row is marked pending-removal. O(1), lets iterators
+   *  skip the per-row mask check. */
   bool has_pending_removals() const { return m_pending_removal_count != 0u; }
 
   void begin_rebuild(std::size_t number_of_local_particles,
@@ -155,97 +122,39 @@ public:
   void finish_rebuild();
 
   /**
-   * @brief Copy every per-particle field of one store row into another.
+   * @brief Copy every per-particle field of @p source_row in @p source into
+   * @p destination_row of this store. @p source may be @c *this.
    *
-   * Copies EVERY column, POD sidecar and ragged sidecar (bonds / exclusions,
-   * under matching ifdefs) of @p source_row in @p source into @p
-   * destination_row of THIS store, row-to-row, without going through a @ref
-   * Particle. @p source and @c *this may be the same store (a row can be copied
-   * within one store) or two different stores. Both rows must be currently
-   * valid indices in their respective stores.
-   *
-   * This is the machinery shared by the migration `extract` (live store ->
-   * staging store) and `receive` (staging store -> live store) paths: a full,
-   * value-preserving row transfer.
-   *
-   * The copied field set is IDENTICAL to @ref assign_row's coverage. All four
-   * per-field consumers MUST be kept in sync: @ref assign_row, this
-   * @ref copy_row, @ref permute_rebuild, and the MigrationPack per-field wire
-   * pack (particle_store/MigrationPack.cpp). Any field added to one must be
-   * added to the others. The maximal-population round-trip unit test enforces
-   * this.
+   * The field set must stay identical in @ref assign_row, @ref copy_row,
+   * @ref permute_rebuild and the MigrationPack wire format.
    */
   void copy_row(ParticleStore const &source, int source_row,
                 int destination_row);
 
   /**
-   * @brief Rebuild the store by permuting surviving rows.
+   * @brief Rebuild the store by permuting rows: new row @c i takes the data
+   * of old row @c permutation[i], or default values if that entry is
+   * negative.
    *
-   * The resort-as-permutation path: contiguous, vectorizable per-column permute
-   * kernels (`col_new[new_row] = col_old[perm[new_row]]`). Like
-   * @ref begin_rebuild it swaps the current and spare generations (the retired
-   * generation becomes the permute READ source) and grows the write target to
-   * @p n_local + @p n_ghost rows; it then, for every column / POD sidecar /
-   * ragged sidecar, moves the data from the old row named by @p permutation
-   * into the new row in one pass per column.
-   *
-   * @p permutation has exactly @p n_local + @p n_ghost entries, one per new
-   * row. `permutation[new_row] >= 0` names the retired-generation row whose
-   * data is moved into @c new_row (a SURVIVING row); it must be a valid index
-   * in the retired generation. `permutation[new_row] < 0` marks a NON-survivor
-   * row -- a staged / brand-new / fresh-ghost row that carries no
-   * retired-generation data: it is seeded to the new-particle defaults here
-   * (@ref seed_default_row). The caller overwrites a staged local afterwards
-   * via @ref copy_row from the source (staging) store; the ghost tail is left
-   * at defaults (ghost exchange re-seeds it). The ghost tail is therefore
-   * freshly seeded to defaults by this call whenever its permutation entries
-   * are negative, matching the fresh-ghost contract of the assign_row rebuild.
-   *
-   * The permuted field set is IDENTICAL to @ref assign_row / @ref copy_row (the
-   * four-way sync note above @ref copy_row applies); the maximal-population
-   * permute unit tests enforce it. On @ref finish_rebuild the generation is
-   * bumped exactly as for an assign_row rebuild.
-   *
-   * This is the live resort rebuild path:
-   * @ref CellStructure::ensure_particle_store_synchronized builds the
-   * permutation and calls this.
+   * @p permutation has @p n_local + @p n_ghost entries. Same field set as
+   * @ref copy_row.
    */
   void permute_rebuild(std::span<int const> permutation, std::size_t n_local,
                        std::size_t n_ghost);
 
   /**
-   * @brief Construct a non-owning view @ref Particle bound to a store row.
-   *
-   * Returns a @ref Particle whose accessors read/write the columns of THIS
-   * store at @p row (via the attach handle).  This is the primary view
-   * factory: @ref RowParticleRange / @ref RowParticleIterator call it for
-   * every element produced by @ref Cell::particles(), and decomposition
-   * resorts, @c for_each, and reduction kernels all consume views built here.
-   *
-   * The row must be a currently-valid index; the returned view aliases the
-   * store and is invalidated by the next rebuild (which may renumber or drop
-   * the row).
+   * @brief Construct a non-owning @ref Particle view of @p row.
+   * The view is invalidated by the next rebuild.
    */
   Particle make_view(int row);
 
   /**
-   * @brief Seed @p row with the default new-particle values.
-   *
-   * Writes the default value of every column / POD sidecar (and clears the
-   * ragged bond/exclusion sidecars) at @p row -- the values a genuinely-new /
-   * fresh-ghost particle starts from (id -1, mol_id 0, type 0, propagation
-   * SYSTEM_DEFAULT, position/velocity/force zero, quaternion identity, mass 1,
-   * gamma -1, etc.). These must match @ref assign_row's seed branch. The
-   * new-particle creation path (@ref CellStructure::add_particle via a staging
-   * row) seeds a row, then the caller writes the fields it wants through a
-   * view;
-   * @ref CellParticleStorage::resize_ghost_storage seeds fresh ghost rows.
+   * @brief Write the default new-particle values to @p row.
+   * Must match the seed branch of @ref assign_row.
    */
   void seed_default_row(int row);
 
-  /** Release all Kokkos-backed columns. Must be called while the Kokkos
-   *  runtime is still alive (e.g. before Kokkos::finalize); afterwards the
-   *  store is empty and dirty. */
+  /** Release all Kokkos-backed columns; call before Kokkos::finalize. */
   void release_columns() {
     m_force = Column{};
 #ifdef ESPRESSO_ROTATION
@@ -417,10 +326,7 @@ public:
   }
 #endif
 #ifdef ESPRESSO_BOND_CONSTRAINT
-  // RATTLE/SHAKE correction accumulator: a per-iteration scratch observable,
-  // structurally like force -- zeroed each SHAKE iteration, reduced into
-  // locals, then applied. Never persisted nor migrated; a genuinely-new row
-  // defaults to zero (preserve-or-default like dip_fld / force).
+  // RATTLE correction accumulator, zeroed each iteration.
   VectorReference rattle_correction_reference(int const row) {
     return column_reference(m_rattle_correction, row);
   }
@@ -499,12 +405,8 @@ public:
   auto lees_edwards_offset_view() { return m_lees_edwards_offset.view_host(); }
   auto lees_edwards_flag_view() { return m_lees_edwards_flag.view_host(); }
 
-  // -- device mirrors + host<->device sync (GPU-core migration, phase 1) ------
-  // Device-space views of the hot state columns, for device-resident kernels;
-  // the sync helpers push/pull them explicitly at integration-loop boundaries.
-  // On a host-only Kokkos build the device mirror aliases the host mirror, so
-  // the syncs are self-copies; these are only exercised on the (opt-in) device
-  // execution path, so the host path is unaffected.
+  // -- device mirrors + host<->device sync ----------------------------------
+  // On host-only Kokkos builds the device mirror aliases the host mirror.
   auto position_view_device() { return m_position.view_device(); }
   auto velocity_view_device() { return m_velocity.view_device(); }
   auto force_view_device() { return m_force.view_device(); }
@@ -560,11 +462,6 @@ public:
 #endif
 
   // -- parameter columns ----------------------------------------------------
-  // Scalar-typed parameters expose a real element reference (like
-  // lees_edwards_offset) plus a by-value getter and a host view. Vector-typed
-  // parameters expose a VectorReference/value/view triple (like force).
-
-  // int scalars: id, mol_id, type, propagation.
   int &id(int const row) { return scalar_reference(m_id, row); }
   int id(int const row) const { return scalar_value(m_id, row); }
   auto id_view() { return m_id.view_host(); }
@@ -664,8 +561,6 @@ public:
 #endif
 
 #ifdef ESPRESSO_THERMOSTAT_PER_PARTICLE
-  // gamma/gamma_rot: scalar element-ref when isotropic, VectorReference when
-  // ESPRESSO_PARTICLE_ANISOTROPY selects per-axis friction (GammaColumn).
 #ifdef ESPRESSO_PARTICLE_ANISOTROPY
   VectorReference gamma_reference(int const row) {
     return column_reference(m_gamma, row);
@@ -703,15 +598,8 @@ public:
 #endif // ESPRESSO_THERMOSTAT_PER_PARTICLE
 
   // -- typed zero-extent dummy views ----------------------------------------
-  // When an optional feature (rotation, mass, per-particle friction, ...) is
-  // compiled OUT, the integrator kernels still need to NAME a view handle for
-  // that feature's column so the shared lambda signature stays fixed; the
-  // handle is only ever passed to code paths that are themselves #ifdef'd out.
-  // These helpers hand back a zero-extent host view of the CORRECT column type
-  // (rather than aliasing an unrelated live column), so naming is safe but any
-  // index into one traps under bounds checking (ESPRESSO_ADDITIONAL_CHECKS /
-  // Kokkos debug) instead of silently reading the wrong column type. A
-  // default-constructed column has extent 0; its host mirror is the dummy.
+  // Placeholders for columns of compiled-out features; any access traps
+  // under bounds checking.
   auto dummy_vector_view() { return Column{}.view_host(); }
   auto dummy_quaternion_view() { return QuaternionColumn{}.view_host(); }
   auto dummy_scalar_view() { return ScalarColumn{}.view_host(); }
@@ -721,10 +609,7 @@ public:
 #endif
 
   // -- host parameter sidecars ----------------------------------------------
-  // Cold PODs live in plain std::vector sidecars indexed by store row (not
-  // Kokkos columns). Rebuilt with the store (old vector swapped like a column;
-  // preserve-by-old-row / seed-default in assign_row). Accessors return
-  // references by row.
+  // Cold PODs in std::vector, indexed by row, rebuilt like the columns.
 #ifdef ESPRESSO_ENGINE
   ParticleParametersSwimming &swimming(int const row) {
     return sidecar_reference(m_swimming, row);
@@ -751,13 +636,7 @@ public:
 #endif
 
   // -- ragged host sidecars -------------------------------------------------
-  // Owned per-particle variable-size data (bond list; exclusion list) lives in
-  // plain std::vector sidecars indexed by store row, following the POD sidecar
-  // machinery (swap/resize in begin_rebuild; preserve-or-seed in assign_row;
-  // cleared in release_columns) with ONE difference: the element owns heap
-  // storage, so a surviving row is MOVED from the old vector element rather
-  // than copied. Accessors return a real element reference (same as the POD
-  // sidecars) via the shared sidecar_reference helper.
+  // Like the POD sidecars, but surviving rows are moved, not copied.
   BondList &bonds_sidecar_reference(int const row) {
     return sidecar_reference(m_bonds_sidecar, row);
   }
@@ -775,32 +654,18 @@ public:
 #endif
 
 private:
-  // Swap current <-> spare generations and grow every column / sidecar write
-  // target to hold @p n_local + @p n_ghost rows. Shared by @ref begin_rebuild
-  // (assign_row loop) and @ref permute_rebuild (per-column permute); both leave
-  // the retired generation in the m_old_* buffers as the preserve/permute read
-  // source and overwrite every logical row before finish_rebuild.
+  // Swap current and spare generations and grow the new one to
+  // n_local + n_ghost rows. The m_old_* buffers become the read source.
   void swap_and_grow_generations(std::size_t n_local, std::size_t n_ghost);
 
   // -- proxy factories for the various column kinds -------------------------
   VectorReference column_reference(Column &column, int const row) {
     assert(row >= 0 and static_cast<std::size_t>(row) < number_of_particles());
-    // Bind by const reference (never by non-const reference): view_host()
-    // returns `const t_host&` in the vendored Kokkos but `t_host` by value when
-    // KOKKOS_ENABLE_DEPRECATED_CODE_4 is on (Kokkos <=4.5 / fedora / macos),
-    // and a non-const lvalue reference cannot bind to that by-value rvalue. A
-    // Kokkos View has shallow-const semantics, so `operator()` on a const-ref'd
-    // view still yields a writable element; the write-through proxy below
-    // remains valid. Binding by const reference (not by value) also avoids a
-    // View handle copy -- and its reference-count atomic -- on the default
-    // (non-deprecated) build, where this per-particle accessor is a hot path.
+    // view_host() returns by value with KOKKOS_ENABLE_DEPRECATED_CODE_4,
+    // so bind by const reference; Views are shallow-const, the element stays
+    // writable. This also avoids a reference-count update on the hot path.
     auto const &view = column.view_host();
-    // Layout-agnostic proxy over one row: address of component 0 plus the
-    // component-to-component stride. stride(1) is 1 for LayoutRight (row
-    // contiguous) and number-of-rows for LayoutLeft; &view(row, 0) is the
-    // correct base under either layout, unlike view.data() + row (which
-    // assumes LayoutLeft). stride(1) is the non-deprecated spelling of
-    // stride_1() in the installed Kokkos version.
+    // Layout-agnostic: base address of component 0 plus component stride.
     return {&view(row, 0), view.stride(1)};
   }
   Utils::Vector3d column_value(Column const &column, int const row) const {
@@ -811,8 +676,7 @@ private:
   IntegerVectorReference integer_column_reference(IntegerColumn &column,
                                                   int const row) {
     assert(row >= 0 and static_cast<std::size_t>(row) < number_of_particles());
-    // Const-ref binding: see column_reference for the view_host() by-value vs
-    // by-reference compatibility rationale and the shallow-const write-through.
+    // Const-ref binding: see column_reference.
     auto const &view = column.view_host();
     return {&view(row, 0), view.stride(1)};
   }
@@ -825,8 +689,7 @@ private:
   QuaternionReference quaternion_column_reference(QuaternionColumn &column,
                                                   int const row) {
     assert(row >= 0 and static_cast<std::size_t>(row) < number_of_particles());
-    // Const-ref binding: see column_reference for the view_host() by-value vs
-    // by-reference compatibility rationale and the shallow-const write-through.
+    // Const-ref binding: see column_reference.
     auto const &view = column.view_host();
     return {&view(row, 0), view.stride(1)};
   }
@@ -853,12 +716,7 @@ private:
     assert(row >= 0 and static_cast<std::size_t>(row) < number_of_particles());
     return column.view_host()(row);
   }
-  // Host sidecar (plain std::vector) element access by row. The return type is
-  // deduced from the operator[] on the (possibly const) SidecarVector argument,
-  // so a const sidecar yields `POD const &` and a non-const one yields `POD &`;
-  // this single helper therefore backs BOTH the const and non-const public
-  // sidecar accessors with the correct element constness (the method itself is
-  // const because it only reads the vector handle, never mutates the store).
+  // Sidecar element access; constness follows the SidecarVector argument.
   template <class SidecarVector>
   auto sidecar_reference(SidecarVector &sidecar, int const row) const
       -> decltype(sidecar[static_cast<std::size_t>(row)]) {
@@ -872,13 +730,9 @@ private:
   std::uint64_t m_generation = 0u;
 
   // -- mid-epoch pending-removal mask ---------------------------------------
-  // One byte per store row; 1 = row was dropped from its cell this epoch and is
-  // invisible to iteration until the next rebuild resolves it. Sized to
-  // number_of_particles() and zeroed by every rebuild (see the accessors and
-  // begin_rebuild / permute_rebuild).
+  // One byte per row; 1 = removed, hidden from iteration until the rebuild.
   std::vector<char> m_pending_removal;
-  /** Number of rows currently marked pending-removal (backs the O(1)
-   *  @ref has_pending_removals fast path). */
+  /** Number of rows marked pending-removal. */
   std::size_t m_pending_removal_count = 0u;
 
   // -- current-generation columns -------------------------------------------
@@ -948,10 +802,6 @@ private:
 #endif
 
   // -- host parameter sidecars ----------------------------------------------
-  // Cold PODs (indexed by store row). Rebuilt with the store: the current
-  // vector is swapped with its spare in begin_rebuild (holding the old-row
-  // values as the preserve source), grown to the new count, and each row is
-  // preserved-by-old-row / seeded-to-default in assign_row.
 #ifdef ESPRESSO_ENGINE
   std::vector<ParticleParametersSwimming> m_swimming;
 #endif
@@ -963,23 +813,14 @@ private:
 #endif
 
   // -- ragged host sidecars -------------------------------------------------
-  // Owned variable-size per-particle data (indexed by store row). Rebuilt with
-  // the store like the POD sidecars (swap current <-> spare in begin_rebuild,
-  // resize to the new count, preserve-by-old-row / seed-default in assign_row)
-  // -- but the preserve step MOVES the element out of the old vector (the
-  // element owns heap storage) instead of copying it. Ghost/new rows default
-  // to empty. The exclusion sidecar exists only when EXCLUSIONS is enabled (its
-  // element type is the exact type of Particle::el).
   std::vector<BondList> m_bonds_sidecar;
 #ifdef ESPRESSO_EXCLUSIONS
   std::vector<Utils::compact_vector<int>> m_exclusions_sidecar;
 #endif
 
   // -- spare (previous-generation) columns ----------------------------------
-  // Capacity-cached double buffering: these are kept alive across rebuilds as
-  // the swap-in write target. During a rebuild they hold the just-current data
-  // (the preserve_or_seed READ source); after finish_rebuild they hold the
-  // retired generation, reused as the spare on the next swap.
+  // Double buffers: during a rebuild they hold the read source, afterwards
+  // they keep their capacity for the next swap.
   Column m_old_force;
 #ifdef ESPRESSO_ROTATION
   Column m_old_torque;

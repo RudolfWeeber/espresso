@@ -48,12 +48,6 @@
  * Note that once a particle member is requested, the corresponding device
  * memory is allocated and populated at every time step, even when the GPU
  * method that originally requested the data is disabled.
- *
- * @note The AoS host-staging design (@ref pack_particles gathering fields
- * through the particle accessor API) remains the multi-rank CUDA data path.
- * The single-rank fast path fills per-field SoA staging buffers directly from
- * the @ref ParticleStore columns (@c pack_particles_soa), bypassing the AoS
- * pack + split kernel.
  */
 class GpuParticleData : public System::Leaf<GpuParticleData>,
                         public std::enable_shared_from_this<GpuParticleData> {
@@ -114,17 +108,10 @@ private:
                             pinned_vector<GpuParticle> &particle_data_host,
                             int this_node);
   /**
-   * @brief Fill the per-field SoA host staging buffers directly from the
-   * @ref ParticleStore columns (single-rank fast path).
+   * @brief Fill the SoA host staging buffers (single-rank fast path).
    *
-   * Writes the enabled properties (position, charge, dipole moment) into the
-   * @p positions / @p charges / @p dipoles spans in SoA layout, using the
-   * same particle accessors and f64->f32 casts as @ref pack_particles feeding
-   * @ref Storage::split_particle_struct, so the resulting device SoA buffers
-   * are bit-identical to the AoS pack + split path. An empty span means the
-   * property is not enabled and is skipped. Only meaningful on a single rank
-   * (@c comm.size()==1): the store is rank-local, so the whole system is the
-   * local range, and no MPI gather is needed.
+   * The result is bit-identical to the AoS pack + split path.
+   * An empty span means the property is disabled.
    */
   void pack_particles_soa(ParticleRange const &particles,
                           std::span<float> positions, std::span<float> charges,

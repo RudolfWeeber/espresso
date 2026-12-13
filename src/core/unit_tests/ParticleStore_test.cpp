@@ -109,13 +109,10 @@ BOOST_AUTO_TEST_CASE(ghost_rows_follow_locals) {
   BOOST_CHECK_EQUAL(store.number_of_ghost_particles(), 1ul);
 }
 
-// Force/torque live in the store columns. A particle that migrates to another
-// rank carries its force across via a row-to-row ParticleStore::copy_row from
-// the sending rank's store into a fresh row on the receiving rank's store.
-// This models that copy and asserts the force (and torque) survive it.
+// A migrating particle carries its force and torque via
+// ParticleStore::copy_row.
 BOOST_AUTO_TEST_CASE(rebuild_seeds_migrated_particle_force_from_carrier) {
-  // 1) A row in a source store with a known force (models the sending rank
-  //    right before a global resort).
+  // Source row with a known force.
   ParticleStore source{};
   source.begin_rebuild(1u, 0u);
   source.seed_default_row(0);
@@ -127,8 +124,7 @@ BOOST_AUTO_TEST_CASE(rebuild_seeds_migrated_particle_force_from_carrier) {
   source.torque_reference(0) = t_ref;
 #endif
 
-  // 2) The receiving rank's store copies the source row into a fresh row, so
-  //    the force survives the migration.
+  // The receiving store copies the row.
   ParticleStore target{};
   target.begin_rebuild(1u, 0u);
   target.copy_row(source, 0, 0);
@@ -144,10 +140,8 @@ BOOST_AUTO_TEST_CASE(rebuild_seeds_migrated_particle_force_from_carrier) {
 #endif
 }
 
-// State columns: a rank-local rebuild that shuffles the row order must
-// preserve each particle's state (position, image box, quaternion, and the
-// Lees-Edwards offset) by old row, exactly as the force column does.
-// Velocity columns are verified alongside.
+// A rank-local rebuild that shuffles row order preserves state columns by old
+// row.
 BOOST_AUTO_TEST_CASE(rebuild_preserves_state_columns_by_old_row) {
   ParticleStore store{};
   Particle p0{}, p1{};
@@ -231,11 +225,8 @@ BOOST_AUTO_TEST_CASE(rebuild_preserves_state_columns_by_old_row) {
 #endif
 }
 
-// A genuinely new row (e.g. a fresh ghost, before its field update overwrites
-// the column) must default to sensible values that match Particle's member
-// defaults. The quaternion in particular must be the IDENTITY (1,0,0,0), NOT
-// the Kokkos zero-init (0,0,0,0) which is an invalid quaternion.
-// Velocity and angular velocity must default to zero.
+// A new row defaults to Particle's member defaults: identity quaternion (not
+// zero), zero velocity and angular velocity.
 BOOST_AUTO_TEST_CASE(new_row_state_defaults) {
   ParticleStore store{};
   Particle p{};
@@ -267,10 +258,7 @@ BOOST_AUTO_TEST_CASE(new_row_state_defaults) {
 #endif
 }
 
-// A genuinely-new row's velocity column is seeded to the default (zero) by
-// assign_row's not-preserve branch (via seed_default_row). This guards that
-// assign_row seeds the velocity column (not skip it) and that the default is
-// exactly zero (not garbage from WithoutInitializing).
+// assign_row seeds a new row's velocity column with zero.
 BOOST_AUTO_TEST_CASE(rebuild_seeds_velocity_from_carrier) {
   // Fresh (detached) particle -> assign_row seeds the defaults.
   Particle p{};
@@ -293,11 +281,7 @@ BOOST_AUTO_TEST_CASE(rebuild_seeds_velocity_from_carrier) {
 #endif
 }
 
-// A row that migrates in from another rank must have all its state columns
-// carried across via a row-to-row ParticleStore::copy_row from the sending
-// rank's store into a fresh row on the receiving rank's store. Set known state
-// on a source row, copy it into a target store row, and confirm every state
-// field survives the copy.
+// A migrating row carries all state columns via ParticleStore::copy_row.
 BOOST_AUTO_TEST_CASE(rebuild_seeds_migrated_particle_state_from_carrier) {
   ParticleStore source{};
   source.begin_rebuild(1u, 0u);
@@ -346,13 +330,7 @@ BOOST_AUTO_TEST_CASE(rebuild_seeds_migrated_particle_state_from_carrier) {
 #endif
 }
 
-// Head-node fetch-cache SNAPSHOT-STORE pattern: a batch of rows fetched from a
-// worker rank is materialized into a FIXED-capacity store built once per
-// invalidation epoch, with rows handed out monotonically via row-to-row
-// ParticleStore::copy_row. Build a source store holding a batch of known rows,
-// copy each into a consecutive target-store row, and check each keeps its own
-// data (never another row's). The head-node cache itself is exercised
-// end-to-end by the multi-rank python gates.
+// A fixed-capacity target store filled via copy_row keeps each row's own data.
 BOOST_AUTO_TEST_CASE(snapshot_store_attaches_batch_of_detached_particles) {
   constexpr std::size_t capacity = 4u;
 
@@ -395,10 +373,8 @@ BOOST_AUTO_TEST_CASE(snapshot_store_attaches_batch_of_detached_particles) {
   }
 }
 
-// Parameter columns/sidecars: a rank-local rebuild that shuffles the row order
-// must preserve each particle's parameters (representative subset: id, type,
-// mass, gamma, ext_force, dip_fld) by old row, and seed a genuinely new row
-// to the ParticleProperties defaults, exactly as the state columns do.
+// A rebuild preserves parameter columns and sidecars by old row and seeds new
+// rows with ParticleProperties defaults.
 BOOST_AUTO_TEST_CASE(rebuild_preserves_parameter_columns_by_old_row) {
   ParticleStore store{};
   Particle p0{}, p1{};
@@ -486,9 +462,8 @@ BOOST_AUTO_TEST_CASE(rebuild_preserves_parameter_columns_by_old_row) {
 #endif
 }
 
-// uint8 column (rotation / ext_flag): bitfield values must round-trip through
-// the DualView<uint8_t*> column, write through the element reference, and
-// preserve by old row across a rebuild.
+// uint8 columns (rotation, ext_flag) round-trip bitfield values and survive a
+// rebuild.
 #if defined(ESPRESSO_ROTATION) || defined(ESPRESSO_EXTERNAL_FORCES)
 BOOST_AUTO_TEST_CASE(uint8_parameter_column_write_through_and_preserve) {
   ParticleStore store{};
@@ -540,9 +515,8 @@ BOOST_AUTO_TEST_CASE(uint8_parameter_column_write_through_and_preserve) {
 }
 #endif
 
-// Host sidecar (POD std::vector): a POD written into a sidecar row must
-// preserve by old row across a rebuild and a genuinely-new row must default to
-// a value-constructed POD.
+// POD sidecars survive a rebuild by old row; new rows get a value-constructed
+// POD.
 #ifdef ESPRESSO_ENGINE
 BOOST_AUTO_TEST_CASE(swimming_sidecar_preserve_and_default) {
   ParticleStore store{};
@@ -574,9 +548,7 @@ BOOST_AUTO_TEST_CASE(swimming_sidecar_preserve_and_default) {
 }
 #endif
 
-// RATTLE observable column: a Vector3d written into the column must preserve
-// by old row across a rank-local rebuild that shuffles the order, and a
-// genuinely-new row must default to zero.
+// The RATTLE column survives a rebuild by old row; new rows are zero.
 #ifdef ESPRESSO_BOND_CONSTRAINT
 BOOST_AUTO_TEST_CASE(rattle_correction_column_preserve_and_default) {
   ParticleStore store{};
@@ -608,12 +580,8 @@ BOOST_AUTO_TEST_CASE(rattle_correction_column_preserve_and_default) {
 }
 #endif
 
-// Ragged bond sidecar: a non-empty BondList written into a sidecar row must
-// survive a rank-local rebuild that shuffles the row order, with its contents
-// intact. The preserve path MOVES the element out of the old vector (the
-// BondList owns heap storage), so this also exercises the move path explicitly:
-// the moved element's logical value (bonds + partner ids) is unchanged in the
-// new generation. A genuinely-new row defaults to empty.
+// Bond lists (heap-backed) are moved by old row during a rebuild; new rows are
+// empty.
 BOOST_AUTO_TEST_CASE(bonds_sidecar_preserve_moves_intact_and_default) {
   ParticleStore store{};
   Particle p0{}, p1{};
@@ -638,8 +606,7 @@ BOOST_AUTO_TEST_CASE(bonds_sidecar_preserve_moves_intact_and_default) {
     bonds1.insert(BondView{5, partners});
   }
 
-  // Snapshot p0's logical value (id + partner-ids of every bond) before the
-  // rebuild moves it, to assert the move left it unchanged.
+  // Snapshot of p0's value before the rebuild moves it.
   auto flatten = [](BondList const &bonds) {
     std::vector<std::vector<int>> out;
     for (auto const bond : bonds) {
@@ -678,9 +645,8 @@ BOOST_AUTO_TEST_CASE(bonds_sidecar_preserve_moves_intact_and_default) {
 }
 
 #ifdef ESPRESSO_EXCLUSIONS
-// Ragged exclusion sidecar: an exclusion id list written into a sidecar row
-// must preserve (move) by old row across a shuffling rebuild; a genuinely-new
-// / ghost row defaults to empty (exclusions are never ghost-transferred).
+// Exclusion lists are moved by old row during a rebuild; new/ghost rows are
+// empty.
 BOOST_AUTO_TEST_CASE(exclusions_sidecar_preserve_moves_intact_and_default) {
   ParticleStore store{};
   Particle p0{}, p1{};
@@ -719,10 +685,7 @@ BOOST_AUTO_TEST_CASE(exclusions_sidecar_preserve_moves_intact_and_default) {
 }
 #endif // ESPRESSO_EXCLUSIONS
 
-// A row that migrates in carries its ragged sidecars (bond list, exclusion
-// list) via the row-to-row ParticleStore::copy_row transfer. Set non-empty
-// sidecars on a source row, copy it into a target store row, and verify the
-// sidecar contents survive.
+// copy_row carries bond and exclusion sidecars.
 BOOST_AUTO_TEST_CASE(rebuild_seeds_ragged_sidecars_from_carrier) {
   ParticleStore source{};
   source.begin_rebuild(1u, 0u);
@@ -754,9 +717,7 @@ BOOST_AUTO_TEST_CASE(rebuild_seeds_ragged_sidecars_from_carrier) {
 #endif
 }
 
-// A genuinely new row's parameter columns/sidecars must default to
-// ParticleProperties' member defaults, seeded from a freshly-constructed
-// (detached) particle.
+// New rows get ParticleProperties defaults.
 BOOST_AUTO_TEST_CASE(new_row_parameter_defaults) {
   ParticleStore store{};
   Particle p{};
@@ -802,9 +763,7 @@ BOOST_AUTO_TEST_CASE(new_row_parameter_defaults) {
 #endif
 }
 
-// A row that migrates in carries its parameter columns and POD sidecars via
-// the row-to-row ParticleStore::copy_row transfer. Set known parameters on a
-// source row, copy it into a target store row, and verify they survive.
+// copy_row carries parameter columns and POD sidecars.
 BOOST_AUTO_TEST_CASE(rebuild_seeds_parameters_from_carrier) {
   ParticleStore source{};
   source.begin_rebuild(1u, 0u);
@@ -834,9 +793,7 @@ BOOST_AUTO_TEST_CASE(rebuild_seeds_parameters_from_carrier) {
 #endif
 }
 
-// make_view factory: a view built for a row reads that row's columns (identity:
-// store.make_view(r).id() == store.id(r)) and writes through it (a write via
-// the view lands in the column, readable via the store by row).
+// make_view(r) reads and writes row r's columns.
 BOOST_AUTO_TEST_CASE(make_view_identity_and_write_through) {
   ParticleStore store{};
   Particle p0{}, p1{};
@@ -850,8 +807,7 @@ BOOST_AUTO_TEST_CASE(make_view_identity_and_write_through) {
   store.position_reference(0) = Utils::Vector3d{1., 2., 3.};
   store.position_reference(1) = Utils::Vector3d{4., 5., 6.};
 
-  // Identity: the view over row r reports the store's id at row r, and the view
-  // is attached to this store at that row.
+  // The view is attached to this store at row r.
   for (int r = 0; r < 2; ++r) {
     auto view = store.make_view(r);
     BOOST_REQUIRE(view.store() == &store);
@@ -861,8 +817,7 @@ BOOST_AUTO_TEST_CASE(make_view_identity_and_write_through) {
     BOOST_CHECK_EQUAL(view.pos()[2], store.position_value(r)[2]);
   }
 
-  // Write-through: mutating a column through the view is visible via the store
-  // (the view aliases the row, it does not snapshot it).
+  // A write through the view lands in the column.
   auto view = store.make_view(0);
   view.pos() = Utils::Vector3d{-7., -8., -9.};
   Utils::Vector3d const back = store.position_value(0);
@@ -897,21 +852,16 @@ BOOST_AUTO_TEST_CASE(scalar_column_references_write_through) {
 }
 
 // -- permute_rebuild ----------------------------------------------------------
-// The permutation rebuild is the resort-as-permutation kernel: new-row data is
-// moved from old_row = permutation[new_row] (a survivor) or seeded to defaults
-// (a negative entry: staged / fresh ghost). These tests use the maximal-
-// population helpers so EVERY ifdef field is exercised field-for-field; a field
-// missing from permute_rebuild's four-way sync list fails here.
+// permute_rebuild moves new-row data from old_row = permutation[new_row], or
+// seeds defaults for a negative entry. Maximal population exercises every
+// field.
 
 using maximal_population::check_row_equal;
 using maximal_population::fill_maximal;
 using maximal_population::make_store;
 
 namespace {
-// Build a store of `count` maximally-populated rows (each row seeded from a
-// distinct sentinel so a mis-permuted row is caught). The data lives in the
-// current generation; permute_rebuild swaps it to the retired generation and
-// permutes from there.
+// Build a store of `count` maximally-populated rows with distinct sentinels.
 ParticleStore make_maximal_store(std::size_t const count) {
   auto store = make_store(count);
   for (std::size_t r = 0u; r < count; ++r) {
@@ -921,9 +871,7 @@ ParticleStore make_maximal_store(std::size_t const count) {
 }
 } // namespace
 
-// Identity permutation: every row survives in place. The permuted store must be
-// field-for-field identical to the reference (the pre-rebuild data). This is
-// the removal-free bitwise-identity contract on the store side.
+// Identity permutation: the store is unchanged.
 BOOST_AUTO_TEST_CASE(permute_rebuild_identity) {
   constexpr std::size_t n = 5u;
   auto const reference = make_maximal_store(n);
@@ -940,9 +888,7 @@ BOOST_AUTO_TEST_CASE(permute_rebuild_identity) {
   }
 }
 
-// Reversal permutation: new row r takes old row n-1-r. Verifies the permute
-// kernels read the correct source row (not the identity) for every column and
-// ragged sidecar.
+// Reversal: new row r takes old row n-1-r.
 BOOST_AUTO_TEST_CASE(permute_rebuild_reversal) {
   constexpr std::size_t n = 6u;
   auto const reference = make_maximal_store(n);
@@ -959,9 +905,7 @@ BOOST_AUTO_TEST_CASE(permute_rebuild_reversal) {
   }
 }
 
-// Random (arbitrary bijection) permutation: each new row must hold exactly the
-// reference row named by the permutation, incl. ragged contents (bonds moved
-// intact under the move-by-permutation).
+// Arbitrary bijection, including ragged contents.
 BOOST_AUTO_TEST_CASE(permute_rebuild_random) {
   constexpr std::size_t n = 8u;
   auto const reference = make_maximal_store(n);
@@ -977,9 +921,7 @@ BOOST_AUTO_TEST_CASE(permute_rebuild_random) {
   }
 }
 
-// Ragged contents survive a permutation intact: after a reversal, each new
-// row's bond list matches the reference row's bond list exactly (already
-// covered by check_row_equal, but spelled out for the ragged run explicitly).
+// Ragged contents survive a reversal.
 BOOST_AUTO_TEST_CASE(permute_rebuild_ragged_intact) {
   constexpr std::size_t n = 4u;
   auto const reference = make_maximal_store(n);
@@ -1000,17 +942,12 @@ BOOST_AUTO_TEST_CASE(permute_rebuild_ragged_intact) {
   }
 }
 
-// Ghost tail freshly seeded to defaults: negative permutation entries on the
-// ghost suffix must produce the new-particle defaults (id -1, position zero,
-// quaternion identity, mass 1, empty bonds), NOT stale old-generation data.
-// Locals survive by permutation; ghosts are seeded.
+// Negative entries on the ghost suffix seed defaults, not stale data.
 BOOST_AUTO_TEST_CASE(permute_rebuild_ghost_tail_seeded) {
   constexpr std::size_t n_local = 3u;
   constexpr std::size_t n_ghost = 2u;
   auto const reference = make_maximal_store(n_local);
-  // Working store holds n_local + n_ghost maximal rows so the ghost tail has
-  // NON-default data in the retired generation; permute_rebuild must overwrite
-  // it with defaults, not preserve it.
+  // Ghost rows hold non-default data beforehand.
   auto store = make_maximal_store(n_local + n_ghost);
 
   // Locals survive in place; ghost tail entries are -1 (seed defaults).
@@ -1034,9 +971,7 @@ BOOST_AUTO_TEST_CASE(permute_rebuild_ghost_tail_seeded) {
   }
 }
 
-// A staged local (negative entry in the LOCAL range) is seeded to defaults by
-// permute_rebuild; the caller overwrites it via copy_row afterwards. Verify
-// the seed-then-copy composition reproduces the source row.
+// A staged local is seeded to defaults, then overwritten via copy_row.
 BOOST_AUTO_TEST_CASE(permute_rebuild_staged_local_seed_then_copy) {
   constexpr std::size_t n = 4u;
   auto const reference = make_maximal_store(n);

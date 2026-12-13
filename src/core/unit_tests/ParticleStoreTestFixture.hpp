@@ -27,13 +27,9 @@
 #include <cstddef>
 #include <cstdlib>
 
-/** Attach hand-made particles to a standalone store so force/torque
- *  accessors work in unit tests.
- *
- *  The ParticleStore allocates Kokkos Views, which require an initialized
- *  runtime. Tests that use this fixture but do not otherwise bring up a full
- *  ESPResSo system need not add any boilerplate: the fixture initializes
- *  Kokkos lazily (once) and registers finalize() at program exit. */
+/** Attach hand-made particles to a standalone store so force/torque accessors
+ *  work in unit tests. Initializes Kokkos lazily (once) and registers
+ *  finalize() at program exit. */
 struct ParticleStoreTestFixture {
   ParticleStore store{};
   int next_row = 0;
@@ -43,13 +39,11 @@ struct ParticleStoreTestFixture {
     store.begin_rebuild(capacity, 0u);
     store.finish_rebuild();
   }
-  /** Attach an existing (freshly default-constructed) view to the next store
-   *  row: seeds the row to the new-particle defaults and binds @p p to it
-   *  (assign_row's not-preserve branch). Any field the caller wants must be
-   *  set AFTER this call, through the now-attached view. */
+  /** Attach a default-constructed view to the next store row, seeded to the
+   *  new-particle defaults. Set fields after this call. */
   void attach(Particle &p) { store.assign_row(p, next_row++); }
-  /** Reserve and default-seed the next store row and return a view bound to it
-   *  (the store owns the data; the returned view reads/writes it). */
+  /** Reserve and default-seed the next store row and return a view bound to it.
+   */
   Particle make() {
     auto const row = next_row++;
     store.seed_default_row(row);

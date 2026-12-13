@@ -101,22 +101,13 @@ void RegularDecomposition::move_if_local(
     std::vector<ParticleChange> &modified_cells) {
   auto &staging = *m_migration_staging.store;
   for (auto const staging_row : src) {
-    // The particle's home cell is decided by its position, read from the
-    // staging store row (no live view needed; the row is not in the main store
-    // yet).
     auto target_cell = position_to_cell(staging.position_value(staging_row));
 
     if (target_cell) {
-      // Stage the staging row into the target cell as a row reference: the next
-      // store rebuild copies it into a committed row, in
-      // [surviving..., staged...] order per cell. The staging row stays valid
-      // until CellStructure commits it.
       CellParticleStorage::insert_staged_row(*target_cell, staging,
                                              staging_row);
       modified_cells.emplace_back(ModifiedList{*target_cell});
     } else {
-      // Undeliverable this round: keep the staging row for the next round's
-      // re-pack (the multi-round intermediate-rank case).
       rest.push_back(staging_row);
     }
   }
@@ -143,8 +134,7 @@ void RegularDecomposition::move_left_or_right(std::vector<int> &src,
     } else if (m_box.get_mi_coord(pos, my_left, dir) < 0. and can_move_left) {
       left.push_back(staging_row);
     } else {
-      // Row stays for a later direction: compact it into the surviving prefix
-      // (preserving relative order).
+      // Keep the row in src, preserving the order.
       *keep++ = staging_row;
     }
   }
@@ -156,22 +146,16 @@ void RegularDecomposition::exchange_neighbors(
     std::vector<ParticleChange> &modified_cells) {
   auto const node_neighbors = Utils::Mpi::cart_neighbors<3>(m_comm);
   auto &staging = *m_migration_staging.store;
-  // Per-direction staging-row buckets, packed byte buffers, and the reusable
-  // scratch for the received staging rows. Static so the buffers' capacity is
-  // reused across resorts.
+  // Static to reuse the buffer capacity across resorts.
   static std::vector<int> send_rows_l, send_rows_r, recv_rows;
   static std::vector<char> send_buf_l, send_buf_r, recv_buf_l, recv_buf_r;
 
-  // Unpack a received byte buffer into fresh staging rows and record their
-  // indices in `recv_rows` (the received-this-direction set, delivered by
-  // move_if_local below).
+  // Unpack a received buffer into new staging rows listed in `recv_rows`.
   auto unpack_received = [&](std::vector<char> const &buffer) {
     if (buffer.empty()) {
       return;
     }
-    // unpack_rows reads the row-count header (u64) to learn the count, but the
-    // caller must reserve the staging rows first. Peek the count from the
-    // row-count header (u64 prefix), reserve that many rows, then unpack.
+    // Read the row count from the u64 header to reserve the rows first.
     std::uint64_t count = 0u;
     std::memcpy(&count, buffer.data(), sizeof(count));
     if (count == 0u) {
@@ -226,10 +210,6 @@ void RegularDecomposition::exchange_neighbors(
       recv_buf_r.clear();
     }
 
-    // Deliver the freshly received rows: local ones are staged into their home
-    // cell, undeliverable ones are appended back onto `displaced_rows` (kept
-    // for the next direction / round). The non-routed rows already sitting in
-    // `displaced_rows` are NOT re-examined here.
     move_if_local(recv_rows, displaced_rows, modified_cells);
   }
 }
@@ -249,40 +229,21 @@ static void fold_and_reset(Particle &p, BoxGeometry const &box_geo) {
 
 void RegularDecomposition::resort(bool global,
                                   std::vector<ParticleChange> &diff) {
-  // Both a mis-celled NON-local particle (routed through the exchange rounds)
-  // and a wrong-cell-but-LOCAL particle are copied out of the live store into a
-  // staging-store row (stage_row) and then dropped from their cell;
-  // `displaced_rows` holds the non-local staging-row indices. The staging store
-  // is NOT cleared here: it is reset by CellStructure once it has committed the
-  // staged rows (ensure_particle_store_synchronized). Clearing at resort
-  // start/end would recycle rows that the deferred commit=false hot path (and
-  // the hybrid children sharing this staging store) still reference.
+  // Moved particles are copied into staging rows, which must stay valid until
+  // CellStructure commits them. Do not clear the staging store here.
   assert(m_migration_staging && "migration staging store not installed");
   auto &staging = *m_migration_staging.store;
   std::vector<int> displaced_rows;
 
   for (auto &c : local_cells()) {
-    // Iterate the cell's committed rows by RAW position. drop_row marks the row
-    // pending-removed (the range keeps its store-row order; no swap-with-back),
-    // so we advance unconditionally -- a dropped row stays in the raw range but
-    // is skipped by every live iteration until the next rebuild resolves it.
-    // fold_and_reset writes through the view into the store column BEFORE the
-    // row is copied to staging, so the staged copy carries the folded value.
-    // One cached view reused across this cell's rows, REBOUND per position via
-    // attach_to_store.
+    // drop_row keeps the row in place: advance unconditionally.
     Particle view;
     auto const offset = c->offset();
     auto const count = c->count();
     for (std::size_t index = 0u; index < count; ++index) {
       auto const live_row = static_cast<int>(offset + index);
-      // A row already marked pending-removed is DEAD: it must never be folded,
-      // staged or migrated. Skipping it here is load-bearing, not an
-      // optimization. A removal can now be followed by a resort while the row
-      // is still pending (remove_particle() ends with one), and if the particle
-      // had moved out of this rank's domain since the last resort,
-      // particle_to_cell() would return nullptr or another cell for it -- the
-      // migrate branches below would then ship the corpse to its "new" owner,
-      // which re-inserts it as a live particle and silently undoes the removal.
+      // Never migrate a pending-removed row: the new owner would re-insert
+      // the removed particle.
       if (c->store().is_pending_removal(live_row)) {
         continue;
       }
@@ -299,19 +260,11 @@ void RegularDecomposition::resort(bool global,
       /* Particle is not local */
       if (target_cell == nullptr) {
         diff.emplace_back(RemovedParticle{view.id()});
-        // Copy the (folded) live row into the staging store, then drop the row
-        // from this cell. The staging row index rides `displaced_rows` through
-        // the exchange rounds.
         displaced_rows.push_back(m_migration_staging.stage_row(live_row));
         CellParticleStorage::drop_row(*c, index);
         diff.emplace_back(ModifiedList{*c});
       }
-      /* Particle belongs on this node but is in the wrong cell. Copy the
-       * (folded) live row into the staging store, drop it from this cell, and
-       * stage a reference to that staging row in the target cell -- the next
-       * store rebuild copies it into a committed row (surviving-then-staged per
-       * cell order contract).
-       */
+      /* Particle belongs on this node but is in the wrong cell. */
       else {
         auto const staging_row = m_migration_staging.stage_row(live_row);
         CellParticleStorage::drop_row(*c, index);
@@ -354,11 +307,6 @@ void RegularDecomposition::resort(bool global,
       diff.emplace_back(ModifiedList{*sort_cell});
     }
   }
-
-  // The staging store is NOT cleared here: any staged row references (delivered
-  // above, or staged by wrong-cell-local moves) must survive until
-  // CellStructure commits them (ensure_particle_store_synchronized resets the
-  // staging store).
 }
 
 void RegularDecomposition::mark_cells() {

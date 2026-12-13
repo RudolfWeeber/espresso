@@ -121,10 +121,8 @@ void GlueToSurface::handle_collisions(
   // Iterate over global collision queue
   for (auto const &[pid1, pid2] : global_collision_queue) {
 
-    // get_local_particle returns by-value views. p1/p2 are held across
-    // place_vs_and_relate_to_particle, which calls add_particle -> a store
-    // rebuild that RENUMBERS every row and bumps the generation, so they must
-    // be re-resolved by id afterwards.
+    // Adding a particle renumbers store rows, so p1/p2 must be re-resolved
+    // by id afterwards.
     std::optional<Particle> p1 = cell_structure.get_local_particle(pid1);
     std::optional<Particle> p2 = cell_structure.get_local_particle(pid2);
     auto const resolved_generation =
@@ -176,11 +174,7 @@ void GlueToSurface::handle_collisions(
     }
     assert(ratio != -1.);
     auto const pos = Utils::Vector3d(p2->pos()) + vec21 * ratio;
-    // Capture the base-particle id and its ghost flag BY VALUE before
-    // add_particle. add_particle triggers a store rebuild that renumbers rows,
-    // so reading id()/is_ghost() from a view held across that call would alias
-    // whatever now occupies the old row. Snapshotting the scalar values
-    // decouples the decision from row identity.
+    // Copy id and ghost flag before add_particle renumbers the rows.
     auto const attach_vs_to =
         (p1->type() == part_type_to_attach_vs_to) ? *p1 : *p2;
     auto const attach_vs_to_id = attach_vs_to.id();
@@ -204,19 +198,14 @@ void GlueToSurface::handle_collisions(
     if (attach_vs_to_is_ghost) {
       current_vs_pid++;
     } else {
-      // Debug canary: guard the held p1/p2 views before the add invalidates
-      // them (see ParticleStoreGuard). attach_vs_to_id was snapshotted above.
+      // Check that the held views are still valid.
       ParticleStoreGuard::assert_generation(cell_structure.particle_store(),
                                             resolved_generation);
       // VS placement happens on the node that has p1
       place_vs_and_relate_to_particle(cell_structure, box_geo, part_type_vs,
                                       min_global_cut, current_vs_pid, pos,
                                       attach_vs_to_id);
-      // Particle storage locations changed due to the added particle:
-      // re-resolve both base-particle views by id. The re-resolved views are
-      // used immediately below with no further topology change in between, so
-      // no fresh generation stamp is needed (the per-iteration stamp above is
-      // const and guards the views held ACROSS the add).
+      // Particle storage locations changed due to added particle
       p1 = cell_structure.get_local_particle(pid1);
       p2 = cell_structure.get_local_particle(pid2);
       current_vs_pid++;

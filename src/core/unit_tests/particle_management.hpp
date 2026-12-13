@@ -34,15 +34,9 @@
 #include <vector>
 
 /**
- * @brief A particle VIEW that owns the standalone ParticleStore backing its
- * single row.
- *
- * A particle copied to the head node lands in a single-row standalone store
- * (populated via @ref MigrationPack::unpack_rows, the per-field wire the
- * production head-node fetch uses); this class bundles that store so its
- * lifetime is tied to the copy, which matters because the store holds Kokkos
- * Views that must be destroyed before Kokkos::finalize(). Mimics the subset of
- * the std::optional<Particle> interface used by the tests (bool, has_value,
+ * @brief A particle view that owns the standalone single-row ParticleStore
+ * backing it, so the store (and its Kokkos Views) is destroyed with the copy.
+ * Mimics the subset of std::optional<Particle> the tests use (bool, has_value,
  * operator*).
  */
 class ParticleWithStore {
@@ -51,8 +45,7 @@ class ParticleWithStore {
 
   void reattach() {
     if (m_particle) {
-      // Re-point the view at the moved store's row 0; the values already live
-      // in the moved-from store's columns/sidecars.
+      // Re-point the view at the moved store's row 0.
       m_particle->attach_to_store(m_store, 0);
     }
   }
@@ -62,7 +55,7 @@ public:
   ParticleWithStore(ParticleWithStore &&other) noexcept
       : m_store(std::move(other.m_store)),
         m_particle(std::move(other.m_particle)) {
-    // the moved store keeps its Kokkos Views; re-point the view at it
+    // re-point the view at the moved store
     reattach();
   }
   ParticleWithStore &operator=(ParticleWithStore &&other) noexcept {
@@ -103,10 +96,8 @@ public:
 /**
  * @brief Copy a particle (with every per-particle field) to the head node.
  *
- * All fields live in the @ref ParticleStore columns and are transmitted via
- * the per-field @ref MigrationPack wire (the same wire the production
- * head-node fetch cache uses). The returned copy owns a standalone single-row
- * store so its accessors work.
+ * Fields are transmitted via the per-field @ref MigrationPack wire. The
+ * returned copy owns a standalone single-row store.
  */
 inline ParticleWithStore
 copy_particle_to_head_node(boost::mpi::communicator const &comm,
