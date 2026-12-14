@@ -233,11 +233,6 @@ inline void velocity_verlet_rotator_1_kernel(QuatView const &quat_view,
   auto const torque =
       convert_torque_to_body_frame_apply_fix(quat, torque_lab, rotation);
 
-  // The masked omega must be written back before the quaternion update.
-  auto const omega_masked = Utils::mask(rotation, omega);
-  for (unsigned int j = 0u; j < 3u; ++j)
-    omega_view(row, j) = omega_masked[j];
-
   propagate_omega_quat_values(quat, omega, rinertia, torque, rotation,
                               time_step);
 

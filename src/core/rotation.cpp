@@ -206,8 +206,6 @@ void propagate_omega_quat_particle(Particle &p, double time_step) {
   Utils::Vector3d const rinertia = p.rinertia();
   Utils::Vector3d const torque = p.torque();
   auto const rotation = p.rotation();
-  // The masked omega must be written back before the quaternion update.
-  p.omega() = Utils::mask(rotation, omega);
   propagate_omega_quat_values(quat, omega, rinertia, torque, rotation,
                               time_step);
   p.omega() = omega;
