@@ -70,8 +70,7 @@ public:
   /** Populate the single-row store from a per-field wire buffer produced by
    *  @ref MigrationPack::pack_rows for a single row, and bind a view to it. */
   void unpack_from(std::vector<char> const &buffer) {
-    m_store.begin_rebuild(1u, 0u);
-    m_store.finish_rebuild();
+    m_store.allocate_rows(1u, 0u);
     MigrationPack::unpack_rows(m_store, 0, buffer);
     m_particle = m_store.make_view(0);
   }
@@ -79,8 +78,7 @@ public:
   /** Copy a live source row (same-rank fast path) into the single-row store and
    *  bind a view to it. */
   void copy_from(ParticleStore const &source, int const source_row) {
-    m_store.begin_rebuild(1u, 0u);
-    m_store.finish_rebuild();
+    m_store.allocate_rows(1u, 0u);
     m_store.copy_row(source, source_row, 0);
     m_particle = m_store.make_view(0);
   }

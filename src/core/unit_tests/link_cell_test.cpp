@@ -54,12 +54,12 @@ BOOST_AUTO_TEST_CASE(link_cell) {
   {
     std::vector<Particle> seeds(n_part);
     store.mark_dirty();
-    store.begin_rebuild(n_part, 0u);
+    store.allocate_rows(n_part, 0u);
     int seed_row = 0;
     for (auto &p : seeds) {
-      store.assign_row(p, seed_row++);
+      store.seed_default_row(seed_row);
+      p = store.make_view(seed_row++);
     }
-    store.finish_rebuild();
     for (int r = 0; r < static_cast<int>(n_part); ++r) {
       store.id(r) = r;
     }

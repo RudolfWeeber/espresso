@@ -36,8 +36,7 @@ void PartCfg::update() {
   // Size the owned store to hold one row per particle, then fill it row by row
   // by COPYING each fetched view's row into it: m_parts holds views over THIS
   // store, independent of the shared fetch cache.
-  m_store.begin_rebuild(ids.size(), 0u);
-  m_store.finish_rebuild();
+  m_store.allocate_rows(ids.size(), 0u);
   m_parts.reserve(ids.size());
 
   int row = 0;

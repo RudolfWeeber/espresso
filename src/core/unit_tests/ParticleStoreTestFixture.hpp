@@ -36,12 +36,11 @@ struct ParticleStoreTestFixture {
 
   explicit ParticleStoreTestFixture(std::size_t capacity = 8u) {
     ensure_kokkos_initialized();
-    store.begin_rebuild(capacity, 0u);
-    store.finish_rebuild();
+    store.allocate_rows(capacity, 0u);
   }
   /** Attach a default-constructed view to the next store row, seeded to the
    *  new-particle defaults. Set fields after this call. */
-  void attach(Particle &p) { store.assign_row(p, next_row++); }
+  void attach(Particle &p) { p = make(); }
   /** Reserve and default-seed the next store row and return a view bound to it.
    */
   Particle make() {

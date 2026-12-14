@@ -47,8 +47,7 @@ struct Particle; // attach_to_store is defined in Particle.hpp
  * Rows hold local particles first (cell-traversal order), then ghosts.
  * The columns are the source of truth for attached particles.
  * mark_dirty() on topology changes; the owner (CellStructure) then renumbers
- * rows via @ref permute_rebuild or @ref begin_rebuild / @ref assign_row /
- * @ref finish_rebuild. Rebuilds are rank-local.
+ * rows via @ref permute_rebuild. Rebuilds are rank-local.
  */
 class ParticleStore {
 public:
@@ -116,17 +115,22 @@ public:
    *  skip the per-row mask check. */
   bool has_pending_removals() const { return m_pending_removal_count != 0u; }
 
-  void begin_rebuild(std::size_t number_of_local_particles,
+  /**
+   * @brief Resize the store to @p number_of_local_particles +
+   * @p number_of_ghost_particles rows.
+   *
+   * Row contents are uninitialized: the caller writes every row, e.g. with
+   * @ref seed_default_row or @ref copy_row. Starts a new generation.
+   */
+  void allocate_rows(std::size_t number_of_local_particles,
                      std::size_t number_of_ghost_particles);
-  void assign_row(Particle &particle, int row);
-  void finish_rebuild();
 
   /**
    * @brief Copy every per-particle field of @p source_row in @p source into
    * @p destination_row of this store. @p source may be @c *this.
    *
-   * The field set must stay identical in @ref assign_row, @ref copy_row,
-   * @ref permute_rebuild and the MigrationPack wire format.
+   * The field set must stay identical in @ref seed_default_row,
+   * @ref copy_row, @ref permute_rebuild and the MigrationPack wire format.
    */
   void copy_row(ParticleStore const &source, int source_row,
                 int destination_row);
@@ -148,10 +152,7 @@ public:
    */
   Particle make_view(int row);
 
-  /**
-   * @brief Write the default new-particle values to @p row.
-   * Must match the seed branch of @ref assign_row.
-   */
+  /** @brief Write the default new-particle values to @p row. */
   void seed_default_row(int row);
 
   /** Release all Kokkos-backed columns; call before Kokkos::finalize. */
@@ -304,7 +305,6 @@ public:
 #endif
     m_number_of_local_particles = 0u;
     m_number_of_ghost_particles = 0u;
-    m_old_number_of_particles = 0u;
     m_pending_removal.clear();
     m_pending_removal_count = 0u;
     m_dirty = true;
@@ -654,6 +654,8 @@ public:
 #endif
 
 private:
+  void finish_rebuild();
+
   // Swap current and spare generations and grow the new one to
   // n_local + n_ghost rows. The m_old_* buffers become the read source.
   void swap_and_grow_generations(std::size_t n_local, std::size_t n_ghost);
@@ -902,6 +904,4 @@ private:
 #ifdef ESPRESSO_EXCLUSIONS
   std::vector<Utils::compact_vector<int>> m_old_exclusions_sidecar;
 #endif
-
-  std::size_t m_old_number_of_particles = 0u;
 };

@@ -30,78 +30,14 @@
 #include <utility>
 
 namespace {
-// Fill @p row of @p new_column from @p old_column at @p old_row, or from
-// @p seed. @tparam N is the number of components.
-template <std::size_t N, class ColumnType, class SeedType>
-void preserve_or_seed(ColumnType &new_column, ColumnType const &old_column,
-                      int const row, int const old_row, bool const preserve,
-                      SeedType const &seed) {
-  // view_host() returns by value with KOKKOS_ENABLE_DEPRECATED_CODE_4, so
-  // bind by const reference; Views are shallow-const.
-  auto const &new_view = new_column.view_host();
-  if (preserve) {
-    auto const &old_view = old_column.view_host();
-    for (std::size_t j = 0u; j < N; ++j) {
-      new_view(row, j) = old_view(old_row, j);
-    }
-  } else {
-    for (std::size_t j = 0u; j < N; ++j) {
-      new_view(row, j) = seed[j];
-    }
-  }
-}
-
-// Scalar (single-component) counterpart of preserve_or_seed.
-template <class ColumnType, class SeedType>
-void preserve_or_seed_scalar(ColumnType &new_column,
-                             ColumnType const &old_column, int const row,
-                             int const old_row, bool const preserve,
-                             SeedType const &seed) {
-  // Const-ref binding: see preserve_or_seed for the rationale.
-  auto const &new_view = new_column.view_host();
-  if (preserve) {
-    new_view(row) = old_column.view_host()(old_row);
-  } else {
-    new_view(row) = seed;
-  }
-}
-
-// Host-sidecar (std::vector of POD) counterpart of preserve_or_seed_scalar.
-template <class SidecarVector, class SeedType>
-void preserve_or_seed_sidecar(SidecarVector &new_sidecar,
-                              SidecarVector const &old_sidecar, int const row,
-                              int const old_row, bool const preserve,
-                              SeedType const &seed) {
-  if (preserve) {
-    new_sidecar[static_cast<std::size_t>(row)] =
-        old_sidecar[static_cast<std::size_t>(old_row)];
-  } else {
-    new_sidecar[static_cast<std::size_t>(row)] = seed;
-  }
-}
-
-// Ragged host-sidecar counterpart of preserve_or_seed_sidecar: surviving
-// elements are moved out of the retired generation.
-template <class SidecarVector, class SeedType>
-void preserve_or_move_sidecar(SidecarVector &new_sidecar,
-                              SidecarVector &old_sidecar, int const row,
-                              int const old_row, bool const preserve,
-                              SeedType const &seed) {
-  if (preserve) {
-    new_sidecar[static_cast<std::size_t>(row)] =
-        std::move(old_sidecar[static_cast<std::size_t>(old_row)]);
-  } else {
-    new_sidecar[static_cast<std::size_t>(row)] = seed;
-  }
-}
-
 // -- per-column permute kernels -------------------------------------------
 // Copy rows with permutation entry >= 0; rows with negative entries are
 // left for seed_default_row. @tparam N is the component count.
 template <std::size_t N, class ColumnType>
 void permute_column(ColumnType &new_column, ColumnType const &old_column,
                     std::span<int const> permutation) {
-  // Const-ref binding: see preserve_or_seed for the rationale.
+  // view_host() returns by value with KOKKOS_ENABLE_DEPRECATED_CODE_4, so
+  // bind by const reference; Views are shallow-const.
   auto const &new_view = new_column.view_host();
   auto const &old_view = old_column.view_host();
   for (std::size_t new_row = 0u; new_row < permutation.size(); ++new_row) {
@@ -119,7 +55,7 @@ void permute_column(ColumnType &new_column, ColumnType const &old_column,
 template <class ColumnType>
 void permute_column_scalar(ColumnType &new_column, ColumnType const &old_column,
                            std::span<int const> permutation) {
-  // Const-ref binding: see preserve_or_seed for the rationale.
+  // Const-ref binding: see permute_column.
   auto const &new_view = new_column.view_host();
   auto const &old_view = old_column.view_host();
   for (std::size_t new_row = 0u; new_row < permutation.size(); ++new_row) {
@@ -162,8 +98,7 @@ void permute_ragged_sidecar(SidecarVector &new_sidecar,
 } // namespace
 
 namespace {
-// Grow @p column to at least @p total rows without initialization. Every
-// row is written before finish_rebuild.
+// Grow @p column to at least @p total rows without initialization.
 template <class ColumnType>
 void grow_without_init(ColumnType &column, std::size_t const total,
                        char const *label) {
@@ -179,10 +114,11 @@ void grow_without_init(ColumnType &column, std::size_t const total,
 
 // Column extents track capacity, not the row count; accessors check
 // against number_of_particles().
-void ParticleStore::begin_rebuild(std::size_t const number_of_local_particles,
+void ParticleStore::allocate_rows(std::size_t const number_of_local_particles,
                                   std::size_t const number_of_ghost_particles) {
   swap_and_grow_generations(number_of_local_particles,
                             number_of_ghost_particles);
+  finish_rebuild();
 }
 
 void ParticleStore::swap_and_grow_generations(
@@ -269,13 +205,11 @@ void ParticleStore::swap_and_grow_generations(
   swap(m_exclusions_sidecar, m_old_exclusions_sidecar);
 #endif
 
-  m_old_number_of_particles =
-      m_number_of_local_particles + m_number_of_ghost_particles;
   m_number_of_local_particles = number_of_local_particles;
   m_number_of_ghost_particles = number_of_ghost_particles;
   auto const total = number_of_local_particles + number_of_ghost_particles;
 
-  // Rows are not initialized; every row is preserved or seeded later.
+  // Rows are not initialized.
   grow_without_init(m_force, total, "particle_store::force");
 #ifdef ESPRESSO_ROTATION
   grow_without_init(m_torque, total, "particle_store::torque");
@@ -366,7 +300,7 @@ void ParticleStore::swap_and_grow_generations(
   m_pending_removal_count = 0u;
 }
 
-// Field list must match assign_row (see the note there).
+// Field list must match seed_default_row (see the note there).
 void ParticleStore::permute_rebuild(std::span<int const> const permutation,
                                     std::size_t const n_local,
                                     std::size_t const n_ghost) {
@@ -484,154 +418,9 @@ void ParticleStore::permute_rebuild(std::span<int const> const permutation,
   finish_rebuild();
 }
 
-// Canonical field list of the store. copy_row, permute_rebuild,
-// seed_default_row and the MigrationPack wire format must cover the same
-// fields; the maximal-population round-trip unit test checks this.
-void ParticleStore::assign_row(Particle &particle, int const row) {
-  assert(row >= 0 and static_cast<std::size_t>(row) < number_of_particles());
-  auto const old_row = particle.store_row();
-  // A row survives if the particle was attached to this store's previous
-  // generation.
-  bool const preserve =
-      particle.store() == this and old_row >= 0 and
-      static_cast<std::size_t>(old_row) < m_old_number_of_particles;
-
-  if (not preserve) {
-    // New row: seed the defaults.
-    seed_default_row(row);
-    particle.attach_to_store(*this, row);
-    return;
-  }
-
-  // Observable columns.
-  preserve_or_seed<3u>(m_force, m_old_force, row, old_row, preserve,
-                       Utils::Vector3d{0., 0., 0.});
-#ifdef ESPRESSO_ROTATION
-  preserve_or_seed<3u>(m_torque, m_old_torque, row, old_row, preserve,
-                       Utils::Vector3d{0., 0., 0.});
-#endif
-#ifdef ESPRESSO_BOND_CONSTRAINT
-  preserve_or_seed<3u>(m_rattle_correction, m_old_rattle_correction, row,
-                       old_row, preserve, Utils::Vector3d{0., 0., 0.});
-#endif
-
-  // State columns.
-  preserve_or_seed<3u>(m_position, m_old_position, row, old_row, preserve,
-                       Utils::Vector3d{0., 0., 0.});
-  preserve_or_seed<3u>(m_image_box, m_old_image_box, row, old_row, preserve,
-                       Utils::Vector3i{0, 0, 0});
-#ifdef ESPRESSO_ROTATION
-  preserve_or_seed<4u>(m_quaternion, m_old_quaternion, row, old_row, preserve,
-                       Utils::Quaternion<double>::identity());
-#endif
-  preserve_or_seed<3u>(m_position_at_last_verlet_update,
-                       m_old_position_at_last_verlet_update, row, old_row,
-                       preserve, Utils::Vector3d{0., 0., 0.});
-#ifdef ESPRESSO_BOND_CONSTRAINT
-  preserve_or_seed<3u>(m_position_last_time_step, m_old_position_last_time_step,
-                       row, old_row, preserve, Utils::Vector3d{0., 0., 0.});
-#endif
-  preserve_or_seed_scalar(m_lees_edwards_offset, m_old_lees_edwards_offset, row,
-                          old_row, preserve, 0.);
-  preserve_or_seed_scalar(m_lees_edwards_flag, m_old_lees_edwards_flag, row,
-                          old_row, preserve, short{0});
-
-  // Momentum columns.
-  preserve_or_seed<3u>(m_velocity, m_old_velocity, row, old_row, preserve,
-                       Utils::Vector3d{0., 0., 0.});
-#ifdef ESPRESSO_ROTATION
-  preserve_or_seed<3u>(m_angular_velocity, m_old_angular_velocity, row, old_row,
-                       preserve, Utils::Vector3d{0., 0., 0.});
-#endif
-
-  // Parameter columns.
-  preserve_or_seed_scalar(m_id, m_old_id, row, old_row, preserve, -1);
-  preserve_or_seed_scalar(m_mol_id, m_old_mol_id, row, old_row, preserve, 0);
-  preserve_or_seed_scalar(m_type, m_old_type, row, old_row, preserve, 0);
-  preserve_or_seed_scalar(m_propagation, m_old_propagation, row, old_row,
-                          preserve,
-                          static_cast<int>(PropagationMode::SYSTEM_DEFAULT));
-#ifdef ESPRESSO_ROTATION
-  preserve_or_seed_scalar(m_rotation, m_old_rotation, row, old_row, preserve,
-                          static_cast<std::uint8_t>(0b000u));
-#endif
-#ifdef ESPRESSO_EXTERNAL_FORCES
-  preserve_or_seed_scalar(m_ext_flag, m_old_ext_flag, row, old_row, preserve,
-                          static_cast<std::uint8_t>(0b000u));
-#endif
-#ifdef ESPRESSO_MASS
-  preserve_or_seed_scalar(m_mass, m_old_mass, row, old_row, preserve, 1.0);
-#endif
-#ifdef ESPRESSO_ELECTROSTATICS
-  preserve_or_seed_scalar(m_q, m_old_q, row, old_row, preserve, 0.0);
-#endif
-#ifdef ESPRESSO_DIPOLES
-  preserve_or_seed_scalar(m_dipm, m_old_dipm, row, old_row, preserve, 0.0);
-#endif
-#ifdef ESPRESSO_ROTATIONAL_INERTIA
-  preserve_or_seed<3u>(m_rinertia, m_old_rinertia, row, old_row, preserve,
-                       Utils::Vector3d{1., 1., 1.});
-#endif
-#ifdef ESPRESSO_LB_ELECTROHYDRODYNAMICS
-  preserve_or_seed<3u>(m_mu_E, m_old_mu_E, row, old_row, preserve,
-                       Utils::Vector3d{0., 0., 0.});
-#endif
-#ifdef ESPRESSO_DIPOLE_FIELD_TRACKING
-  preserve_or_seed<3u>(m_dip_fld, m_old_dip_fld, row, old_row, preserve,
-                       Utils::Vector3d{0., 0., 0.});
-#endif
-#ifdef ESPRESSO_EXTERNAL_FORCES
-  preserve_or_seed<3u>(m_ext_force, m_old_ext_force, row, old_row, preserve,
-                       Utils::Vector3d{0., 0., 0.});
-#ifdef ESPRESSO_ROTATION
-  preserve_or_seed<3u>(m_ext_torque, m_old_ext_torque, row, old_row, preserve,
-                       Utils::Vector3d{0., 0., 0.});
-#endif
-#endif
-#ifdef ESPRESSO_THERMOSTAT_PER_PARTICLE
-#ifdef ESPRESSO_PARTICLE_ANISOTROPY
-  preserve_or_seed<3u>(m_gamma, m_old_gamma, row, old_row, preserve,
-                       Utils::Vector3d{-1., -1., -1.});
-#ifdef ESPRESSO_ROTATION
-  preserve_or_seed<3u>(m_gamma_rot, m_old_gamma_rot, row, old_row, preserve,
-                       Utils::Vector3d{-1., -1., -1.});
-#endif
-#else // ESPRESSO_PARTICLE_ANISOTROPY
-  preserve_or_seed_scalar(m_gamma, m_old_gamma, row, old_row, preserve, -1.);
-#ifdef ESPRESSO_ROTATION
-  preserve_or_seed_scalar(m_gamma_rot, m_old_gamma_rot, row, old_row, preserve,
-                          -1.);
-#endif
-#endif // ESPRESSO_PARTICLE_ANISOTROPY
-#endif // ESPRESSO_THERMOSTAT_PER_PARTICLE
-
-  // Host sidecars: whole-POD preserve-by-old-row.
-#ifdef ESPRESSO_ENGINE
-  preserve_or_seed_sidecar(m_swimming, m_old_swimming, row, old_row, preserve,
-                           ParticleParametersSwimming{});
-#endif
-#ifdef ESPRESSO_THERMAL_STONER_WOHLFARTH
-  preserve_or_seed_sidecar(m_magnetodynamics, m_old_magnetodynamics, row,
-                           old_row, preserve,
-                           ThermalStonerWohlfarthParameters{});
-#endif
-#ifdef ESPRESSO_VIRTUAL_SITES_RELATIVE
-  preserve_or_seed_sidecar(m_vs_relative, m_old_vs_relative, row, old_row,
-                           preserve, VirtualSitesRelativeParameters{});
-#endif
-
-  // Ragged host sidecars: surviving elements are moved.
-  preserve_or_move_sidecar(m_bonds_sidecar, m_old_bonds_sidecar, row, old_row,
-                           preserve, BondList{});
-#ifdef ESPRESSO_EXCLUSIONS
-  preserve_or_move_sidecar(m_exclusions_sidecar, m_old_exclusions_sidecar, row,
-                           old_row, preserve, Utils::compact_vector<int>{});
-#endif
-
-  particle.attach_to_store(*this, row);
-}
-
-// Field list must match assign_row.
+// Canonical field list of the store. copy_row, permute_rebuild and the
+// MigrationPack wire format must cover the same fields; the
+// maximal-population round-trip unit test checks this.
 void ParticleStore::seed_default_row(int const row) {
   assert(row >= 0 and static_cast<std::size_t>(row) < number_of_particles());
 
@@ -737,7 +526,7 @@ Particle ParticleStore::make_view(int const row) {
   return view;
 }
 
-// Field list must match assign_row. The ghost flag is not a column.
+// Field list must match seed_default_row.
 void ParticleStore::copy_row(ParticleStore const &source, int const src,
                              int const dst) {
   assert(src >= 0 and
@@ -837,6 +626,5 @@ void ParticleStore::copy_row(ParticleStore const &source, int const src,
 void ParticleStore::finish_rebuild() {
   ++m_generation;
   // The retired generation stays allocated as the spare for the next swap.
-  m_old_number_of_particles = 0u;
   m_dirty = false;
 }

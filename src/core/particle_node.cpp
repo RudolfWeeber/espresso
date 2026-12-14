@@ -128,8 +128,7 @@ void reset_fetch_cache_store() {
 void build_fetch_cache_store() {
   fetch_cache_store_kokkos_handle = ::kokkos_handle;
   fetch_cache_store_capacity = fetch_cache_store_capacity_target();
-  fetch_cache_store.begin_rebuild(fetch_cache_store_capacity, 0u);
-  fetch_cache_store.finish_rebuild();
+  fetch_cache_store.allocate_rows(fetch_cache_store_capacity, 0u);
   fetch_cache_store_next_row = 0;
 }
 

@@ -59,12 +59,12 @@ public:
 
     m_seeds.resize(n_total_rows);
     m_store.mark_dirty();
-    m_store.begin_rebuild(n_local_rows, n_total_rows - n_local_rows);
+    m_store.allocate_rows(n_local_rows, n_total_rows - n_local_rows);
     int row = 0;
     for (auto &p : m_seeds) {
-      m_store.assign_row(p, row++);
+      m_store.seed_default_row(row);
+      p = m_store.make_view(row++);
     }
-    m_store.finish_rebuild();
 
     // Cells are laid out back to back, as the permutation rebuild leaves them.
     m_cells.resize(counts.size());

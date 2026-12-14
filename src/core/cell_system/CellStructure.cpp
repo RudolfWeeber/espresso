@@ -720,8 +720,7 @@ void CellStructure::ensure_staging_capacity(std::size_t const needed) {
     new_capacity *= 2u;
   }
   ParticleStore grown{};
-  grown.begin_rebuild(new_capacity, 0u);
-  grown.finish_rebuild();
+  grown.allocate_rows(new_capacity, 0u);
   for (int r = 0; r < m_staging_store_next_row; ++r) {
     grown.copy_row(m_staging_store, r, r);
   }

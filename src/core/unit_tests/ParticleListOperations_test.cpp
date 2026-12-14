@@ -52,11 +52,10 @@ struct SourceStore {
   int next_row = 0;
 
   explicit SourceStore(std::size_t capacity) {
-    store.begin_rebuild(capacity, 0u);
+    store.allocate_rows(capacity, 0u);
     for (std::size_t i = 0u; i < capacity; ++i) {
       store.seed_default_row(static_cast<int>(i));
     }
-    store.finish_rebuild();
   }
   // Seed the next source row with the given id and return it.
   int make_source_row(int id) {
@@ -82,7 +81,7 @@ void commit(Cell &cell, ParticleStore &store) {
   // commit.
   BOOST_REQUIRE(survivors.empty());
   store.mark_dirty();
-  store.begin_rebuild(n, 0u);
+  store.allocate_rows(n, 0u);
   for (auto const &staged : cell.staged()) {
     if (staged.source_store != nullptr) {
       store.copy_row(*staged.source_store, staged.source_row, row);
@@ -91,7 +90,6 @@ void commit(Cell &cell, ParticleStore &store) {
     }
     ++row;
   }
-  store.finish_rebuild();
   cell.set_range(0u, static_cast<std::size_t>(row));
   cell.staged().clear();
   cell.set_store(store);

@@ -71,12 +71,12 @@ void rebuild_store_with_ids(ParticleStore &store, std::vector<Particle> &seeds,
   seeds.clear();
   seeds.resize(n);
   store.mark_dirty();
-  store.begin_rebuild(n, 0u);
+  store.allocate_rows(n, 0u);
   int row = 0;
   for (auto &p : seeds) {
-    store.assign_row(p, row++);
+    store.seed_default_row(row);
+    p = store.make_view(row++);
   }
-  store.finish_rebuild();
   for (std::size_t r = 0u; r < n; ++r) {
     store.id(static_cast<int>(r)) = ids[r];
   }

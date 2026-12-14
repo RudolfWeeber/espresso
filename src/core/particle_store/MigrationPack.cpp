@@ -33,7 +33,7 @@
 #include <span>
 #include <vector>
 
-// Fields added to ParticleStore::assign_row must be added to the writer
+// Fields added to ParticleStore::seed_default_row must be added to the writer
 // (append_row_*), the reader (read_row_*) and fixed_size_per_row().
 
 namespace MigrationPack {

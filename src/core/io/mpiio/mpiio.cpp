@@ -442,8 +442,7 @@ void mpi_mpiio_common_read(const std::string &prefix, unsigned fields,
   // Build the particles in a local store; it must stay alive until every
   // add_particle call has copied its row.
   ParticleStore io_store{};
-  io_store.begin_rebuild(nlocalpart, 0u);
-  io_store.finish_rebuild();
+  io_store.allocate_rows(nlocalpart, 0u);
   std::vector<Particle> particles;
   particles.reserve(nlocalpart);
   for (std::size_t r = 0u; r < nlocalpart; ++r) {

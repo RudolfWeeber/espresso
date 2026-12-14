@@ -57,12 +57,12 @@ void build_store(ParticleStore &store, std::vector<Particle> &seeds,
   seeds.clear();
   seeds.resize(n);
   store.mark_dirty();
-  store.begin_rebuild(n_local, n_ghost);
+  store.allocate_rows(n_local, n_ghost);
   int row = 0;
   for (auto &p : seeds) {
-    store.assign_row(p, row++);
+    store.seed_default_row(row);
+    p = store.make_view(row++);
   }
-  store.finish_rebuild();
   for (int r = 0; r < static_cast<int>(n); ++r) {
     store.id(r) = first_id + r;
   }

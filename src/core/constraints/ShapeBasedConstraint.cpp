@@ -56,9 +56,9 @@ void ShapeBasedConstraint::ensure_part_rep_attached() const {
   // (mirrors CellStructure::set_kokkos_handle). Kokkos is guaranteed
   // initialized by the time any part_rep field is touched (the System exists).
   m_kokkos_handle = ::kokkos_handle;
-  m_part_rep_store.begin_rebuild(1u, 0u);
-  m_part_rep_store.finish_rebuild();
-  m_part_rep_store.assign_row(part_rep, 0);
+  m_part_rep_store.allocate_rows(1u, 0u);
+  m_part_rep_store.seed_default_row(0);
+  part_rep = m_part_rep_store.make_view(0);
 }
 
 void ShapeBasedConstraint::set_type(int type) {

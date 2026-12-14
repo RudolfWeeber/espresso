@@ -47,13 +47,10 @@ namespace maximal_population {
 // Build a store of exactly `count` default rows.
 inline ParticleStore make_store(std::size_t const count) {
   ParticleStore store{};
-  store.begin_rebuild(count, 0u);
-  // assign_row every row to seed the defaults (the storage is uninitialized).
-  std::vector<Particle> ps(count);
+  store.allocate_rows(count, 0u);
   for (std::size_t r = 0u; r < count; ++r) {
-    store.assign_row(ps[r], static_cast<int>(r));
+    store.seed_default_row(static_cast<int>(r));
   }
-  store.finish_rebuild();
   return store;
 }
 
