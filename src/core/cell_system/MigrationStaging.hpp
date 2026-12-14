@@ -40,8 +40,6 @@ struct MigrationStaging {
   std::function<int(int live_row)> stage_row;
   /** Reserve @p count fresh staging rows; returns the first reserved index. */
   std::function<int(int count)> reserve_rows;
-  /** Drop all staged rows. */
-  std::function<void()> clear;
 
   explicit operator bool() const { return store != nullptr; }
 };

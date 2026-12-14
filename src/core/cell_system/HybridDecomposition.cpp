@@ -29,7 +29,6 @@
 
 #include "BoxGeometry.hpp"
 #include "LocalBox.hpp"
-#include "ParticleList.hpp"
 #include "ghosts.hpp"
 #include "ghosts/HaloExchange.hpp"
 #include "ghosts/HaloPlanValidator.hpp"
@@ -147,8 +146,6 @@ GhostComm::HaloPlan HybridDecomposition::make_halo_plan() {
 
 void HybridDecomposition::resort(bool global,
                                  std::vector<ParticleChange> &diff) {
-  ParticleList displaced_parts;
-
   /* Check for n_square type particles in regular decomposition */
   assert(m_migration_staging && "migration staging store not installed");
   auto &staging = *m_migration_staging.store;

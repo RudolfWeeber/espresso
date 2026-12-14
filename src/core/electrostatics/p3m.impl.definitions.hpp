@@ -54,7 +54,6 @@
 #include "aosoa_pack.hpp"
 #include "cell_system/CellStructure.hpp"
 #include "cell_system/CellStructureType.hpp"
-#include "cell_system/particle_enumeration.hpp"
 #include "communication.hpp"
 #include "errorhandling.hpp"
 #include "integrators/Propagation.hpp"

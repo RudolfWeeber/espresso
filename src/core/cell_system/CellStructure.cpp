@@ -40,7 +40,6 @@
 #include "integrators/Propagation.hpp"
 #include "kokkos_helpers.hpp"
 #include "lees_edwards/lees_edwards.hpp"
-#include "particle_enumeration.hpp"
 #include "particle_node.hpp"
 #include "particle_reduction.hpp"
 #include "system/System.hpp"

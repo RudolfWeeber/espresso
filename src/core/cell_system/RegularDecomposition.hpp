@@ -29,7 +29,6 @@
 #include "BoxGeometry.hpp"
 #include "LocalBox.hpp"
 #include "Particle.hpp"
-#include "ParticleList.hpp"
 #include "ghosts/HaloPlan.hpp"
 
 #include <utils/Vector.hpp>

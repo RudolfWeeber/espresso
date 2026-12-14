@@ -28,7 +28,6 @@
 #include "BoxGeometry.hpp"
 #include "LocalBox.hpp"
 #include "Particle.hpp"
-#include "ParticleList.hpp"
 #include "ParticleRange.hpp"
 #include "algorithm/link_cell.hpp"
 #include "bond_error.hpp"
@@ -1032,11 +1031,6 @@ public:
   void ensure_particle_store_synchronized();
 
   // -- migration staging store ----------------------------------------------
-  /** @brief Direct access to the migration staging store. */
-  auto &staging_store() { return m_staging_store; }
-  auto const &staging_store() const { return m_staging_store; }
-  /** @brief Number of rows currently held in the staging store. */
-  int staged_row_count() const { return m_staging_store_next_row; }
   /**
    * @brief Copy a live store row into a new staging row.
    * @return The staging row.
@@ -1065,7 +1059,6 @@ public:
     staging.reserve_rows = [this](int count) {
       return reserve_staging_rows(count);
     };
-    staging.clear = [this]() { clear_staging_store(); };
     return staging;
   }
 
@@ -1127,18 +1120,7 @@ public:
 
   void set_index_map();
 
-  /** @brief Pack-index -> store-row translation view.
-   *  @c view(i)==i for all @c i < count_local_particles(). */
-  auto pack_index_to_store_row() const { return m_pack_index_to_store_row; }
-  /** @brief Host view of the ParticleStore position column. */
-  auto store_position_view() { return m_particle_store.position_view(); }
-  /** @brief Host view of the ParticleStore image-box column. */
-  auto store_image_view() { return m_particle_store.image_box_view(); }
-  /** @brief Host view of the ParticleStore velocity column. */
-  auto store_velocity_view() { return m_particle_store.velocity_view(); }
 #if defined(ESPRESSO_GAY_BERNE) or defined(ESPRESSO_DIPOLES)
-  /** @brief Store-side derived director view. */
-  auto director_view() const { return m_director_view; }
   /** @brief Recompute the director view from the quaternions. */
   void update_director_view();
 #endif

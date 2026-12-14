@@ -32,6 +32,7 @@
 
 #include <boost/mpi.hpp>
 #include <boost/serialization/access.hpp>
+#include <boost/serialization/vector.hpp>
 
 #include <algorithm>
 #include <cassert>
