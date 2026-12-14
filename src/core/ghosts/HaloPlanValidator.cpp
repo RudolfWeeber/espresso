@@ -55,8 +55,8 @@ validate_halo_plan(HaloPlan const &plan, std::span<Cell *const> local_cells,
       plan.collective->pattern != CollectivePattern::None;
   std::unordered_set<Cell const *> collective_set;
   if (has_collective) {
-    for (Cell const *pl : plan.collective->cells) {
-      collective_set.insert(pl);
+    for (Cell const *cell : plan.collective->cells) {
+      collective_set.insert(cell);
     }
   }
 
@@ -74,9 +74,8 @@ validate_halo_plan(HaloPlan const &plan, std::span<Cell *const> local_cells,
   std::unordered_set<Cell const *> referenced_ghosts;
   for (Cell *c : local_cells) {
     for (Cell *n : c->neighbors().all()) {
-      Cell const *pl = n;
-      if (ghost_set.contains(pl)) {
-        referenced_ghosts.insert(pl);
+      if (ghost_set.contains(n)) {
+        referenced_ghosts.insert(n);
       }
     }
   }
@@ -103,24 +102,23 @@ validate_halo_plan(HaloPlan const &plan, std::span<Cell *const> local_cells,
     }
 
     // Accumulate recv fill counts; check targets are in ghost set.
-    for (Cell const *pl : nc.recv) {
-      if (not ghost_set.contains(pl)) {
+    for (Cell const *cell : nc.recv) {
+      if (not ghost_set.contains(cell)) {
         std::ostringstream oss;
         oss << "NeighborComm peer=" << nc.peer
             << " recv target is not a ghost cell";
         violations.emplace_back(oss.str());
       }
-      ++fill_count[pl];
+      ++fill_count[cell];
     }
   }
 
   // Accumulate local.dst fill counts; check targets are in ghost set.
   for (auto const &lc : plan.local) {
-    Cell const *pl = lc.dst;
-    if (not ghost_set.contains(pl)) {
+    if (not ghost_set.contains(lc.dst)) {
       violations.emplace_back("LocalComm dst target is not a ghost cell");
     }
-    ++fill_count[pl];
+    ++fill_count[lc.dst];
   }
 
   // Coverage: every ghost that a local cell references must be filled.
@@ -133,11 +131,10 @@ validate_halo_plan(HaloPlan const &plan, std::span<Cell *const> local_cells,
   // is intentionally empty) carries no physics and is not required to be
   // filled, so a zero fill-count is fine for it too.
   for (Cell *c : ghost_cells) {
-    Cell const *pl = c;
-    auto it = fill_count.find(pl);
+    auto it = fill_count.find(c);
     int count = (it != fill_count.end()) ? it->second : 0;
     if (count == 0) {
-      if (not collective_set.contains(pl) and referenced_ghosts.contains(pl)) {
+      if (not collective_set.contains(c) and referenced_ghosts.contains(c)) {
         violations.emplace_back(
             "ghost cell is never filled (missing recv/dst)");
       }
@@ -152,14 +149,13 @@ validate_halo_plan(HaloPlan const &plan, std::span<Cell *const> local_cells,
   // either as a point-to-point recv/dst target or by the collective section.
   for (Cell *c : local_cells) {
     for (Cell *n : c->neighbors().all()) {
-      Cell const *pl = n;
-      if (not ghost_set.contains(pl)) {
+      if (not ghost_set.contains(n)) {
         continue; // not a ghost neighbor
       }
-      if (collective_set.contains(pl)) {
+      if (collective_set.contains(n)) {
         continue; // covered by the collective broadcast/reduce section
       }
-      auto it = fill_count.find(pl);
+      auto it = fill_count.find(n);
       int count = (it != fill_count.end()) ? it->second : 0;
       if (count == 0) {
         violations.emplace_back(

@@ -139,7 +139,7 @@ std::size_t calc_transmit_size(std::span<Cell *const> cells,
  * (separate bond buffer) special cases.
  *
  * @param buf        Buffer to pack into (resized as needed).
- * @param cells      Source particle lists.
+ * @param cells      Source cells.
  * @param shift      Ghost shift applied to particle positions on save.
  * @param box_geo    Box geometry for fold_position.
  * @param data_parts Bitmask of GHOSTTRANS_* flags.
@@ -157,7 +157,7 @@ void pack_cells(CommBuf &buf, std::span<Cell *const> cells,
  * exchange needs the committed rows.
  *
  * @param buf        Buffer to unpack from.
- * @param cells      Destination particle lists.
+ * @param cells      Destination cells.
  * @param box_geo    Box geometry (unused here, kept for API symmetry).
  * @param data_parts Bitmask of GHOSTTRANS_* flags.
  */
@@ -169,7 +169,7 @@ void unpack_cells(CommBuf &buf, std::span<Cell *const> cells,
  *        to particles in cells.
  *
  * @param buf        Buffer produced by a force-reduce exchange.
- * @param cells      Destination (owned) particle lists.
+ * @param cells      Destination (owned) cells.
  * @param data_parts Bitmask of GHOSTTRANS_* flags; must include
  *                   GHOSTTRANS_FORCE, may include GHOSTTRANS_TORQUE.
  */
@@ -198,8 +198,8 @@ void add_dip_fld(CommBuf &buf, std::span<Cell *const> cells);
  * Otherwise serializes each particle from src and deserializes into dst,
  * applying the shift and folding the position. Bond data is copied directly.
  *
- * @param src        Source particle list.
- * @param dst        Destination particle list.
+ * @param src        Source cell.
+ * @param dst        Destination cell.
  * @param shift      Ghost shift to apply.
  * @param box_geo    Box geometry for fold_position.
  * @param data_parts Bitmask of GHOSTTRANS_* flags.

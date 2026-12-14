@@ -80,7 +80,7 @@ serialize_and_reduce(Archive &ar, Particle &p, unsigned int data_parts,
   auto const loading = direction == SerializationDirection::LOAD;
 
   /** Archive a field whose accessor returns a proxy, via a local value. */
-  auto archive_vector = [&ar, &p, loading](auto &&accessor) {
+  auto archive_by_value = [&ar, &p, loading](auto &&accessor) {
     using value_type =
         std::remove_cvref_t<decltype(accessor(std::as_const(p)))>;
     value_type value{};
@@ -98,7 +98,7 @@ serialize_and_reduce(Archive &ar, Particle &p, unsigned int data_parts,
 #ifdef ESPRESSO_ROTATION
     ar & p.rotation();
 #ifdef ESPRESSO_ROTATIONAL_INERTIA
-    archive_vector([](auto &&q) -> decltype(auto) { return q.rinertia(); });
+    archive_by_value([](auto &&q) -> decltype(auto) { return q.rinertia(); });
 #endif
 #endif
 #ifdef ESPRESSO_MASS
@@ -111,22 +111,22 @@ serialize_and_reduce(Archive &ar, Particle &p, unsigned int data_parts,
     ar & p.dipm();
 #endif
 #ifdef ESPRESSO_LB_ELECTROHYDRODYNAMICS
-    archive_vector([](auto &&q) -> decltype(auto) { return q.mu_E(); });
+    archive_by_value([](auto &&q) -> decltype(auto) { return q.mu_E(); });
 #endif
 #ifdef ESPRESSO_VIRTUAL_SITES_RELATIVE
     ar & p.vs_relative();
 #endif
 #ifdef ESPRESSO_THERMOSTAT_PER_PARTICLE
-    archive_vector([](auto &&q) -> decltype(auto) { return q.gamma(); });
+    archive_by_value([](auto &&q) -> decltype(auto) { return q.gamma(); });
 #ifdef ESPRESSO_ROTATION
-    archive_vector([](auto &&q) -> decltype(auto) { return q.gamma_rot(); });
+    archive_by_value([](auto &&q) -> decltype(auto) { return q.gamma_rot(); });
 #endif
 #endif
 #ifdef ESPRESSO_EXTERNAL_FORCES
     ar & p.fixed();
-    archive_vector([](auto &&q) -> decltype(auto) { return q.ext_force(); });
+    archive_by_value([](auto &&q) -> decltype(auto) { return q.ext_force(); });
 #ifdef ESPRESSO_ROTATION
-    archive_vector([](auto &&q) -> decltype(auto) { return q.ext_torque(); });
+    archive_by_value([](auto &&q) -> decltype(auto) { return q.ext_torque(); });
 #endif
 #endif
 #ifdef ESPRESSO_ENGINE
@@ -141,12 +141,13 @@ serialize_and_reduce(Archive &ar, Particle &p, unsigned int data_parts,
       ar & pos;
       ar & img;
     } else {
-      archive_vector([](auto &&q) -> decltype(auto) { return q.pos(); });
-      archive_vector([](auto &&q) -> decltype(auto) { return q.image_box(); });
+      archive_by_value([](auto &&q) -> decltype(auto) { return q.pos(); });
+      archive_by_value(
+          [](auto &&q) -> decltype(auto) { return q.image_box(); });
     }
 #ifdef ESPRESSO_BOND_CONSTRAINT
     if (data_parts & GHOSTTRANS_POS_LAST) {
-      archive_vector(
+      archive_by_value(
           [](auto &&q) -> decltype(auto) { return q.pos_last_time_step(); });
     }
 #endif
@@ -157,13 +158,13 @@ serialize_and_reduce(Archive &ar, Particle &p, unsigned int data_parts,
   // are set (force reduce).
 #ifdef ESPRESSO_ROTATION
   if (data_parts & GHOSTTRANS_QUAT) {
-    archive_vector([](auto &&q) -> decltype(auto) { return q.quat(); });
+    archive_by_value([](auto &&q) -> decltype(auto) { return q.quat(); });
   }
 #endif
   if (data_parts & GHOSTTRANS_MOMENTUM) {
-    archive_vector([](auto &&q) -> decltype(auto) { return q.v(); });
+    archive_by_value([](auto &&q) -> decltype(auto) { return q.v(); });
 #ifdef ESPRESSO_ROTATION
-    archive_vector([](auto &&q) -> decltype(auto) { return q.omega(); });
+    archive_by_value([](auto &&q) -> decltype(auto) { return q.omega(); });
 #endif
   }
   if (data_parts & GHOSTTRANS_FORCE) {
@@ -172,7 +173,7 @@ serialize_and_reduce(Archive &ar, Particle &p, unsigned int data_parts,
       ar & force;
       p.force() += force;
     } else {
-      archive_vector([](auto &&q) -> decltype(auto) { return q.force(); });
+      archive_by_value([](auto &&q) -> decltype(auto) { return q.force(); });
     }
   }
 #ifdef ESPRESSO_ROTATION
@@ -182,7 +183,7 @@ serialize_and_reduce(Archive &ar, Particle &p, unsigned int data_parts,
       ar & torque;
       p.torque() += torque;
     } else {
-      archive_vector([](auto &&q) -> decltype(auto) { return q.torque(); });
+      archive_by_value([](auto &&q) -> decltype(auto) { return q.torque(); });
     }
   }
 #endif
@@ -193,7 +194,7 @@ serialize_and_reduce(Archive &ar, Particle &p, unsigned int data_parts,
       ar & correction;
       p.rattle_correction() += correction;
     } else {
-      archive_vector(
+      archive_by_value(
           [](auto &&q) -> decltype(auto) { return q.rattle_correction(); });
     }
   }
@@ -205,7 +206,7 @@ serialize_and_reduce(Archive &ar, Particle &p, unsigned int data_parts,
       ar & dip_fld;
       p.dip_fld() += dip_fld;
     } else {
-      archive_vector([](auto &&q) -> decltype(auto) { return q.dip_fld(); });
+      archive_by_value([](auto &&q) -> decltype(auto) { return q.dip_fld(); });
     }
   }
 #endif
