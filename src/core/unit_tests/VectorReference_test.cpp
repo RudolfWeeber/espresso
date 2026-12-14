@@ -110,7 +110,7 @@ BOOST_FIXTURE_TEST_CASE(chained_copy_assignment, ColumnFixture) {
   BOOST_CHECK_EQUAL(storage[8], 3.); // z0
 }
 
-// IntegerVectorReference tests (BasicVectorReference<int>)
+// IntegerVectorReference tests
 
 // component-major int column with 4 rows, stride 4
 struct IntColumnFixture {
