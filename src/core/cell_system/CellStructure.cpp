@@ -597,7 +597,14 @@ void CellStructure::ensure_particle_store_synchronized() {
   rebuild_particle_index();
 
 #ifdef ESPRESSO_ADDITIONAL_CHECKS
-  check_store_rebuild(expected_ids);
+  // The rebuild is rank-local: a failed check is reported as a runtime error,
+  // since throwing on a single rank would leave the other ranks blocked in
+  // the next collective call.
+  try {
+    check_store_rebuild(expected_ids);
+  } catch (std::exception const &err) {
+    runtimeErrorMsg() << err.what();
+  }
 #endif
 }
 
