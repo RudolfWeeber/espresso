@@ -478,6 +478,7 @@ void CellStructure::update_director_view() {
 
 CellStructure::CellStructure(BoxGeometry const &box)
     : m_decomposition{std::make_unique<AtomDecomposition>(box)} {
+  bind_cells_to_store();
   mark_particle_store_dirty();
 }
 

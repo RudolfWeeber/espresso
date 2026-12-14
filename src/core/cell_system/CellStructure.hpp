@@ -921,6 +921,17 @@ private:
     }
   }
 
+  /** @brief Bind the local and ghost cells of the decomposition to the
+   *  particle store. */
+  void bind_cells_to_store() {
+    for (auto *cell : decomposition().local_cells()) {
+      cell->set_store(m_particle_store);
+    }
+    for (auto *cell : decomposition().ghost_cells()) {
+      cell->set_store(m_particle_store);
+    }
+  }
+
   /** @brief Set the particle decomposition, keeping the particles. */
   void set_particle_decomposition(
       std::unique_ptr<ParticleDecomposition> &&new_decomposition) {
@@ -946,12 +957,7 @@ private:
     /* Bind the new cells to the store once. Stage the particles into their
      * new cells and commit them in a single rebuild (add_particle commits
      * per call). */
-    for (auto *cell : decomposition().local_cells()) {
-      cell->set_store(m_particle_store);
-    }
-    for (auto *cell : decomposition().ghost_cells()) {
-      cell->set_store(m_particle_store);
-    }
+    bind_cells_to_store();
     auto const had_retained = not retained_staging_rows.empty();
     for (auto const staging_row : retained_staging_rows) {
       auto const view = m_staging_store.make_view(staging_row);
