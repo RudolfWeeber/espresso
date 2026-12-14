@@ -21,9 +21,9 @@
 
 #pragma once
 
+#include "cell_system/CellParticleStorage.hpp"
 #include "cell_system/MigrationStaging.hpp"
 #include "cell_system/ParticleDecomposition.hpp"
-#include "cell_system/ParticleListOperations.hpp"
 
 #include "BoxGeometry.hpp"
 #include "LocalBox.hpp"
@@ -92,12 +92,12 @@ enum Resort : unsigned {
  */
 enum DataPart : unsigned {
   DATA_PART_NONE = 0u,       /**< Nothing */
-  DATA_PART_PROPERTIES = 1u, /**< Particle::p */
-  DATA_PART_POSITION = 2u,   /**< Particle::r */
-  DATA_PART_MOMENTUM = 8u,   /**< Particle::m */
-  DATA_PART_FORCE = 16u,     /**< Particle::f */
+  DATA_PART_PROPERTIES = 1u, /**< particle properties */
+  DATA_PART_POSITION = 2u,   /**< position and image box */
+  DATA_PART_MOMENTUM = 8u,   /**< velocity and angular velocity */
+  DATA_PART_FORCE = 16u,     /**< force */
 #ifdef ESPRESSO_BOND_CONSTRAINT
-  DATA_PART_RATTLE = 32u, /**< Particle::rattle */
+  DATA_PART_RATTLE = 32u, /**< RATTLE correction */
 #endif
   DATA_PART_BONDS = 64u, /**< Particle::bonds */
 #ifdef ESPRESSO_ROTATION
@@ -416,8 +416,9 @@ private:
   /**
    * @brief Stage a new particle into a cell.
    *
-   * @p p is a view over a staging row from @ref make_new_particle_view.
-   * The caller must mark the store dirty and commit it.
+   * @p p is a view over a row of any store, e.g. a staging row from
+   * @ref make_new_particle_view. The row is copied by the next store
+   * rebuild, so it must stay valid until then.
    */
   void append_staged_particle(Cell &cell, Particle &&p) {
     assert(p.store() != nullptr);
@@ -617,11 +618,12 @@ public:
   /**
    * @brief Add a particle.
    *
-   * Moves a particle into the cell system. This adds
+   * Copies the row @p p views into the cell system. This adds
    * a particle to the local node, irrespective of where
    * it belongs.
    *
-   * @param p Particle to add.
+   * @param p View of the particle to add. Its store must stay valid until
+   *          this call returns.
    * @return View of the particle in the cell system.
    */
   std::optional<Particle> add_particle(Particle &&p);
@@ -629,7 +631,7 @@ public:
   /**
    * @brief Add a particle.
    *
-   * Moves a particle into the cell system, if it
+   * Copies the row @p p views into the cell system, if it
    * belongs to this node. Otherwise this does not
    * have an effect and the particle is discarded.
    * This can be used to add a particle without
@@ -637,7 +639,8 @@ public:
    * the function on all nodes, it will then add
    * the particle in exactly one place.
    *
-   * @param p Particle to add.
+   * @param p View of the particle to add. Its store must stay valid until
+   *          this call returns.
    * @return View of the particle if it is local,
    *         @c std::nullopt otherwise.
    */
@@ -918,7 +921,7 @@ private:
 
   /** @brief Set the particle decomposition, keeping the particles. */
   void set_particle_decomposition(
-      std::unique_ptr<ParticleDecomposition> &&decomposition) {
+      std::unique_ptr<ParticleDecomposition> &&new_decomposition) {
     assert(not m_pending_ghost_reduce.has_value() &&
            "set_particle_decomposition: ghost force reduction is still in "
            "flight — call ghosts_reduce_forces_finish() first");
@@ -928,31 +931,30 @@ private:
      * the old cells' rows. */
     clear_staging_store();
     std::vector<int> retained_staging_rows;
-    for (auto *cell : m_decomposition->local_cells()) {
+    for (auto *cell : decomposition().local_cells()) {
       for (int const live_row : cell->rows()) {
         retained_staging_rows.push_back(stage_row(live_row));
       }
     }
 
-    /* Swap in new cell system */
-    std::swap(m_decomposition, decomposition);
+    /* Swap in new cell system; the old one lives until the end of scope. */
+    auto const old_decomposition =
+        std::exchange(m_decomposition, std::move(new_decomposition));
 
     /* Bind the new cells to the store once. Stage the particles into their
      * new cells and commit them in a single rebuild (add_particle commits
      * per call). */
-    for (auto *cell : m_decomposition->local_cells()) {
+    for (auto *cell : decomposition().local_cells()) {
       cell->set_store(m_particle_store);
     }
-    for (auto *cell : m_decomposition->ghost_cells()) {
+    for (auto *cell : decomposition().ghost_cells()) {
       cell->set_store(m_particle_store);
     }
     auto const had_retained = not retained_staging_rows.empty();
     for (auto const staging_row : retained_staging_rows) {
       auto const view = m_staging_store.make_view(staging_row);
-      // The parameter `decomposition` shadows the accessor and holds the old
-      // decomposition.
-      auto const sort_cell = m_decomposition->particle_to_cell(view);
-      auto cell = sort_cell ? sort_cell : m_decomposition->local_cells()[0];
+      auto const sort_cell = decomposition().particle_to_cell(view);
+      auto cell = sort_cell ? sort_cell : decomposition().local_cells()[0];
       set_resort_particles(sort_cell ? Cells::RESORT_LOCAL
                                      : Cells::RESORT_GLOBAL);
       CellParticleStorage::insert_staged_row(*cell, m_staging_store,

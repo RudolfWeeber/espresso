@@ -22,7 +22,7 @@
 #include "cell_system/AtomDecomposition.hpp"
 
 #include "cell_system/Cell.hpp"
-#include "cell_system/ParticleListOperations.hpp"
+#include "cell_system/CellParticleStorage.hpp"
 #include "particle_store/MigrationPack.hpp"
 
 #include "ghosts/HaloPlan.hpp"

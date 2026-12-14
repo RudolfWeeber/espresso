@@ -22,8 +22,8 @@
 #include "cell_system/HybridDecomposition.hpp"
 
 #include "cell_system/Cell.hpp"
+#include "cell_system/CellParticleStorage.hpp"
 #include "cell_system/CellStructure.hpp"
-#include "cell_system/ParticleListOperations.hpp"
 
 #include "particle_store/ParticleStore.hpp"
 

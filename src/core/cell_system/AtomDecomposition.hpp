@@ -60,7 +60,7 @@ class AtomDecomposition : public ParticleDecomposition {
 
   /**
    * Topology-agnostic direct-neighbor halo plan (see @c make_halo_plan).
-   * Holds ParticleList pointers into this decomposition's cells.
+   * Holds pointers to this decomposition's cells.
    * Value-copying this object leaves these pointers dangling.
    * @todo make non-copyable or rebuild-on-copy.
    */

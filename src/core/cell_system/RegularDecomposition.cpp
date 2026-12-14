@@ -22,7 +22,7 @@
 #include "cell_system/RegularDecomposition.hpp"
 
 #include "cell_system/Cell.hpp"
-#include "cell_system/ParticleListOperations.hpp"
+#include "cell_system/CellParticleStorage.hpp"
 #include "ghosts/HaloPlanValidator.hpp"
 #include "ghosts/mark_boundary_cells.hpp"
 #include "particle_store/MigrationPack.hpp"

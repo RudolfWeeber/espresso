@@ -64,7 +64,7 @@ espresso_unit_test(SRC RowParticleRange_test.cpp DEPENDS espresso::core
 espresso_unit_test(SRC VerletListGeneration_test.cpp DEPENDS espresso::core
                    Kokkos::kokkos)
 espresso_unit_test(SRC VectorReference_test.cpp DEPENDS espresso::utils)
-espresso_unit_test(SRC ParticleListOperations_test.cpp DEPENDS espresso::core)
+espresso_unit_test(SRC CellParticleStorage_test.cpp DEPENDS espresso::core)
 espresso_unit_test(SRC rotation_test.cpp DEPENDS espresso::utils espresso::core
                    Kokkos::kokkos)
 espresso_unit_test(SRC field_coupling_couplings_test.cpp DEPENDS

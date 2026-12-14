@@ -27,7 +27,7 @@
 #include "BoxGeometry.hpp"
 #include "Particle.hpp"
 #include "cell_system/Cell.hpp"
-#include "cell_system/ParticleListOperations.hpp"
+#include "cell_system/CellParticleStorage.hpp"
 #include "ghosts.hpp"
 #include "particle_store/ParticleStore.hpp"
 

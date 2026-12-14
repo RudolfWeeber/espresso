@@ -22,13 +22,13 @@
 // marker). These tests pin the CellParticleStorage row/staging operations with
 // a hand-built store and cell (no MPI, no decomposition).
 
-#define BOOST_TEST_MODULE ParticleListOperations test
+#define BOOST_TEST_MODULE CellParticleStorage test
 #define BOOST_TEST_DYN_LINK
 #include <boost/test/unit_test.hpp>
 
 #include "Particle.hpp"
 #include "cell_system/Cell.hpp"
-#include "cell_system/ParticleListOperations.hpp"
+#include "cell_system/CellParticleStorage.hpp"
 #include "particle_store/ParticleStore.hpp"
 
 #include <Kokkos_Core.hpp>
