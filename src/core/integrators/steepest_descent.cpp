@@ -47,8 +47,8 @@ bool SteepestDescent::propagate(CellStructure &cell_structure) const {
   for (auto &p : cell_structure.local_particles()) {
     auto f = 0.0;
 
-    auto const force = p.force();
-    auto pos = p.pos();
+    Utils::Vector3d const force = p.force();
+    VectorReference pos = p.pos();
     // For all Cartesian coordinates
     for (auto j = 0u; j < 3u; ++j) {
       // Skip, if coordinate is fixed

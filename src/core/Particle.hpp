@@ -186,7 +186,7 @@ public:
     assert(m_particle_store != nullptr);
     return m_particle_store->velocity_reference(m_store_row);
   }
-  auto force() {
+  VectorReference force() {
     assert(m_particle_store != nullptr);
     return m_particle_store->force_reference(m_store_row);
   }
@@ -281,7 +281,7 @@ public:
     assert(m_particle_store != nullptr);
     return m_particle_store->quaternion_reference(m_store_row);
   }
-  auto torque() {
+  VectorReference torque() {
     assert(m_particle_store != nullptr);
     return m_particle_store->torque_reference(m_store_row);
   }

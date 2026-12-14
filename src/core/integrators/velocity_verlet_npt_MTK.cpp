@@ -83,7 +83,7 @@ velocity_verlet_npt_propagate_p_eps(NptIsoParameters &nptiso,
 static void velocity_verlet_npt_propagate_pos(ParticleRangeNPT const &particles,
                                               double time_step) {
   for (auto &p : particles) {
-    auto pos = p.pos();
+    VectorReference pos = p.pos();
     for (auto j = 0u; j < 3u; ++j) {
       if (!p.is_fixed_along(j)) {
         pos[j] = pos[j] + p.v()[j] * 0.5 * time_step;
@@ -102,7 +102,7 @@ velocity_verlet_npt_propagate_pos_MTK(NptIsoParameters &nptiso,
       std::exp(nptiso.half_dt_inv_piston * nptiso.p_epsilon);
 
   for (auto &p : particles) {
-    auto pos = p.pos();
+    VectorReference pos = p.pos();
     for (auto j = 0u; j < 3u; ++j) {
       if (!p.is_fixed_along(j)) {
         if (nptiso.geometry & NptIsoParameters::nptgeom_dir[j]) {

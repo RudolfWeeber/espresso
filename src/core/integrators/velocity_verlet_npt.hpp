@@ -93,7 +93,7 @@ inline void velocity_verlet_npt_propagate_vel_final(
 
   npt_inst_pressure.p_vel = {};
   for (auto &p : particles) {
-    auto const force = p.force();
+    Utils::Vector3d const force = p.force();
     auto const mass = p.mass();
     for (auto j = 0u; j < 3u; ++j) {
       if (!p.is_fixed_along(j)) {
@@ -116,7 +116,7 @@ inline void velocity_verlet_npt_propagate_vel(
   npt_inst_pressure.p_vel = {};
 
   for (auto &p : particles) {
-    auto const force = p.force();
+    Utils::Vector3d const force = p.force();
     auto const mass = p.mass();
     for (auto j = 0u; j < 3u; ++j) {
       if (!p.is_fixed_along(j)) {

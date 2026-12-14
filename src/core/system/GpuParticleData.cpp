@@ -170,9 +170,9 @@ static void add_forces_and_torques(ParticleRange const &particles,
                                    std::span<const float> torques) {
   std::size_t i = 0ul;
   for (auto &p : particles) {
-    auto force = p.force();
+    VectorReference force = p.force();
 #ifdef ESPRESSO_ROTATION
-    auto torque = p.torque();
+    VectorReference torque = p.torque();
 #endif
     for (std::size_t j = 0ul; j < 3ul; j++) {
       force[j] += static_cast<double>(forces[3ul * i + j]);

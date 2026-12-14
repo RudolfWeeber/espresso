@@ -83,7 +83,7 @@ void lb_tracers_propagate(CellStructure &cell_structure, LB::Solver const &lb,
   for (auto &p : cell_structure.local_particles()) {
     if (!LB::is_tracer(p))
       continue;
-    auto pos = p.pos();
+    VectorReference pos = p.pos();
     p.v() = lb.get_coupling_interpolated_velocity(pos);
     for (auto i = 0u; i < 3u; i++) {
       if (!p.is_fixed_along(i)) {

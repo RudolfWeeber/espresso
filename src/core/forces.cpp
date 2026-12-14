@@ -133,7 +133,7 @@ static void force_capping(CellStructure &cell_structure, double force_cap) {
     auto const force_cap_sq = Utils::sqr(force_cap);
     cell_structure.for_each_local_particle(
         [&force_cap, &force_cap_sq](Particle &p) {
-          auto force = p.force();
+          VectorReference force = p.force();
           auto const force_sq = force.norm2();
           if (force_sq > force_cap_sq) {
             force *= force_cap / std::sqrt(force_sq);

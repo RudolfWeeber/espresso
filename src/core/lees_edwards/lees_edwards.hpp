@@ -54,7 +54,7 @@ public:
     //
     // The update of the velocity at the end of the time step is triggered by
     // the flag and occurs in @ref propagate_vel_finalize_p_inst
-    auto pos = p.pos();
+    VectorReference pos = p.pos();
     if (pos[m_le.shear_plane_normal] >=
         m_box.length()[m_le.shear_plane_normal]) {
       p.lees_edwards_flag() = -1; // perform a negative half velocity shift

@@ -30,8 +30,8 @@
  *  v(t+\Delta t) \f]
  */
 inline void symplectic_euler_propagator_1(Particle &p, double time_step) {
-  auto pos = p.pos();
-  auto const force = p.force();
+  VectorReference pos = p.pos();
+  Utils::Vector3d const force = p.force();
   auto const mass = p.mass();
   for (unsigned int j = 0; j < 3; j++) {
     if (!p.is_fixed_along(j)) {

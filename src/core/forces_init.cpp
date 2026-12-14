@@ -112,10 +112,10 @@ static ParticleForce external_force(Particle const &p) {
     p.attach_to_store(store, row);
     // Initialize force with external forces
     auto const external = external_force(p);
-    auto force = p.force();
+    VectorReference force = p.force();
     force = external.f;
 #ifdef ESPRESSO_ROTATION
-    auto torque = p.torque();
+    VectorReference torque = p.torque();
     torque = external.torque;
 #endif
 

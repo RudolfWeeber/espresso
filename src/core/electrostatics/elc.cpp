@@ -252,7 +252,7 @@ void ElectrostaticLayerCorrection::add_dipole_force() const {
   }
 
   for (auto &p : particles) {
-    auto force = p.force();
+    VectorReference force = p.force();
     force[2] -= field_tot * p.q();
 
     if (!elc.neutralize) {

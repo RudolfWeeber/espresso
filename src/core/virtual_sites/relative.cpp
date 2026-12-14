@@ -144,8 +144,8 @@ void vs_relative_update_particles(CellStructure &cell_structure,
 
     // position update
     if (is_vs_relative_trans(p)) {
-      auto pos = p.pos();
-      auto img = p.image_box();
+      VectorReference pos = p.pos();
+      IntegerVectorReference img = p.image_box();
       img = p_ref.image_box();
       pos = Utils::Vector3d(p_ref.pos()) + connection_vector(p_ref, p);
       p.v() = velocity(p_ref, p);
@@ -186,7 +186,7 @@ void vs_relative_back_transfer_forces_and_torques(
         assert(p_ref_ptr.has_value());
 
         auto &p_ref = *p_ref_ptr;
-        auto ref_torque = p_ref.torque();
+        VectorReference ref_torque = p_ref.torque();
         if (is_vs_relative_trans(p)) {
           auto const p_force = Utils::Vector3d(p.force());
           p_ref.force() += p_force;
