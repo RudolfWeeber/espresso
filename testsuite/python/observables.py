@@ -241,6 +241,14 @@ class Observables(ut.TestCase):
             np.sum(particles.f, axis=0),
             espressomd.observables.TotalForce(ids=id_list).calculate())
 
+    def test_repeated_ids(self):
+        # a particle listed twice contributes once to a reducing observable
+        pid1, pid2 = self.partcls.id[:2]
+        np.testing.assert_allclose(
+            espressomd.observables.TotalForce(
+                ids=[pid1, pid2, pid1]).calculate(),
+            espressomd.observables.TotalForce(ids=[pid1, pid2]).calculate())
+
     def test_lb_velocity_profile_optional_defaults(self):
         # check default arguments
         required = dict(

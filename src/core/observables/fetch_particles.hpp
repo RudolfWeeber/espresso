@@ -49,8 +49,8 @@ inline FetchedParticles fetch_particles(std::vector<int> const &ids) {
   FetchedParticles result;
   // Reserve so `owned` never reallocates while we take references into it.
   result.owned.reserve(ids.size());
-  // Only local, non-ghost particles are included.
-  for (auto const id : ids) {
+  // Each local, non-ghost particle is included once.
+  for (auto const id : std::set<int>{ids.begin(), ids.end()}) {
     auto const p = cell_structure.get_local_particle(id);
     if (p and not p->is_ghost()) {
       result.owned.emplace_back(*p);
