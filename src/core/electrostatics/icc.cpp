@@ -73,12 +73,7 @@ static void force_calc_icc(
     Coulomb::ShortRangeForceKernel::result_type const &coulomb_kernel,
     Coulomb::ShortRangeForceCorrectionsKernel::result_type const &elc_kernel) {
   // reset forces
-  auto const reset_kernel = [](Particle &p) {
-    p.force() = {};
-#ifdef ESPRESSO_ROTATION
-    p.torque() = {};
-#endif
-  };
+  auto const reset_kernel = [](Particle &p) { p.set_force_and_torque({}); };
   cell_structure.for_each_local_particle(reset_kernel);
   cell_structure.for_each_ghost_particle(reset_kernel);
   cell_structure.reset_local_force_buffers();

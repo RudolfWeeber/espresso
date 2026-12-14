@@ -21,6 +21,7 @@
 
 #include "algorithm/periodic_fold.hpp"
 #include "lees_edwards/LeesEdwardsBC.hpp"
+#include "particle_store/VectorReference.hpp"
 
 #include <utils/Vector.hpp>
 #include <utils/attributes.hpp>
@@ -436,6 +437,16 @@ public:
         std::tie(pos[i], image_box[i]) = result;
       }
     }
+  }
+
+  /** @overload */
+  void fold_position(VectorReference pos,
+                     IntegerVectorReference image_box) const {
+    Utils::Vector3d folded_pos = pos;
+    Utils::Vector3i folded_image_box = image_box;
+    fold_position(folded_pos, folded_image_box);
+    pos = folded_pos;
+    image_box = folded_image_box;
   }
 
   /**

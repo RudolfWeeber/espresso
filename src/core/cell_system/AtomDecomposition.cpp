@@ -110,11 +110,7 @@ void AtomDecomposition::resort(bool global_flag,
                                MigrationStaging const &staging) {
   auto &store = local().store();
   for (auto &p : local().particles()) {
-    Utils::Vector3d position = p.pos();
-    Utils::Vector3i image_box = p.image_box();
-    m_box.fold_position(position, image_box);
-    p.pos() = position;
-    p.image_box() = image_box;
+    m_box.fold_position(p.pos(), p.image_box());
 
     p.pos_at_last_verlet_update() = p.pos();
   }

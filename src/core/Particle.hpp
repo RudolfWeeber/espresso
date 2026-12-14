@@ -194,7 +194,6 @@ public:
     assert(m_particle_store != nullptr);
     return m_particle_store->force_value(m_store_row);
   }
-
   /** @brief Whether this is a ghost particle, i.e. its row is past the
    *  local rows of the store. */
   bool is_ghost() const {
@@ -554,6 +553,28 @@ public:
     return std::ranges::find(exclusions(), pid) != exclusions().end();
   }
 #endif
+  /** @brief Force and, with rotation, torque. */
+  ParticleForce force_and_torque() const {
+#ifdef ESPRESSO_ROTATION
+    return {force(), torque()};
+#else
+    return {force()};
+#endif
+  }
+  /** @brief Set the force and, with rotation, the torque. */
+  void set_force_and_torque(ParticleForce const &value) {
+    force() = value.f;
+#ifdef ESPRESSO_ROTATION
+    torque() = value.torque;
+#endif
+  }
+  /** @brief Add to the force and, with rotation, to the torque. */
+  void add_force_and_torque(ParticleForce const &value) {
+    force() += value.f;
+#ifdef ESPRESSO_ROTATION
+    torque() += value.torque;
+#endif
+  }
 };
 
 // Particle is a view; it must not grow data members.

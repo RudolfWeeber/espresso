@@ -158,6 +158,8 @@ class ParticleHandle : public AutoParameters<ParticleHandle> {
   template <typename T>
   void set_particle_property(T &(Particle::*setter)(),
                              Variant const &value) const;
+  void set_particle_property(VectorReference (Particle::*setter)(),
+                             Variant const &value) const;
 
   template <class F> void set_particle_property(F const &fun) const;
 

@@ -68,12 +68,7 @@ public:
     p.v()[m_le.shear_direction] += dir * m_le.shear_velocity;
     pos[m_le.shear_direction] += pos_prefactor * dir * m_le.pos_offset;
     p.lees_edwards_offset() -= pos_prefactor * dir * m_le.pos_offset;
-    auto img = p.image_box();
-    Utils::Vector3d position = pos;
-    Utils::Vector3i image_box = img;
-    m_box.fold_position(position, image_box);
-    pos = position;
-    img = image_box;
+    m_box.fold_position(pos, p.image_box());
   }
 };
 

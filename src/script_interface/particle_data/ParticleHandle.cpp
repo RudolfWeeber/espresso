@@ -179,6 +179,13 @@ void ParticleHandle::set_particle_property(T &(Particle::*setter)(),
       [&value, setter](Particle &p) { (p.*setter)() = get_value<T>(value); });
 }
 
+void ParticleHandle::set_particle_property(
+    VectorReference (Particle::*setter)(), Variant const &value) const {
+  set_particle_property([&value, setter](Particle &p) {
+    (p.*setter)() = get_value<Utils::Vector3d>(value);
+  });
+}
+
 #ifdef ESPRESSO_EXCLUSIONS
 void ParticleHandle::set_exclusions(Variant const &value) {
   std::vector<int> exclusion_list;
@@ -240,16 +247,12 @@ ParticleHandle::ParticleHandle() {
        }},
       {"v",
        [this](Variant const &value) {
-         set_particle_property([&value](Particle &p) {
-           p.v() = get_value<Utils::Vector3d>(value);
-         });
+         set_particle_property(&Particle::v, value);
        },
        [this]() { return get_particle_data(m_pid).v(); }},
       {"f",
        [this](Variant const &value) {
-         set_particle_property([&value](Particle &p) {
-           p.force() = get_value<Utils::Vector3d>(value);
-         });
+         set_particle_property(&Particle::force, value);
        },
        [this]() { return get_particle_force(m_pid); }},
       {"mass",
@@ -303,9 +306,7 @@ ParticleHandle::ParticleHandle() {
 #ifdef ESPRESSO_DIPOLE_FIELD_TRACKING
       {"dip_fld",
        [this](Variant const &value) {
-         set_particle_property([&value](Particle &p) {
-           p.dip_fld() = get_value<Utils::Vector3d>(value);
-         });
+         set_particle_property(&Particle::dip_fld, value);
        },
        [this]() { return get_particle_data(m_pid).dip_fld(); }},
 #endif
@@ -370,9 +371,7 @@ ParticleHandle::ParticleHandle() {
        [this]() { return quat2vector(get_particle_data(m_pid).quat()); }},
       {"omega_body",
        [this](Variant const &value) {
-         set_particle_property([&value](Particle &p) {
-           p.omega() = get_value<Utils::Vector3d>(value);
-         });
+         set_particle_property(&Particle::omega, value);
        },
        [this]() { return get_particle_data(m_pid).omega(); }},
       {"rotation",
@@ -402,27 +401,21 @@ ParticleHandle::ParticleHandle() {
        }},
       {"torque_lab",
        [this](Variant const &value) {
-         set_particle_property([&value](Particle &p) {
-           p.torque() = get_value<Utils::Vector3d>(value);
-         });
+         set_particle_property(&Particle::torque, value);
        },
        [this]() { return get_particle_torque_lab(m_pid); }},
 #endif // ESPRESSO_ROTATION
 #ifdef ESPRESSO_ROTATIONAL_INERTIA
       {"rinertia",
        [this](Variant const &value) {
-         set_particle_property([&value](Particle &p) {
-           p.rinertia() = get_value<Utils::Vector3d>(value);
-         });
+         set_particle_property(&Particle::rinertia, value);
        },
        [this]() { return get_particle_data(m_pid).rinertia(); }},
 #endif // ESPRESSO_ROTATIONAL_INERTIA
 #ifdef ESPRESSO_LB_ELECTROHYDRODYNAMICS
       {"mu_E",
        [this](Variant const &value) {
-         set_particle_property([&value](Particle &p) {
-           p.mu_E() = get_value<Utils::Vector3d>(value);
-         });
+         set_particle_property(&Particle::mu_E, value);
        },
        [this]() { return get_particle_data(m_pid).mu_E(); }},
 #endif // ESPRESSO_LB_ELECTROHYDRODYNAMICS
@@ -443,17 +436,13 @@ ParticleHandle::ParticleHandle() {
        }},
       {"ext_force",
        [this](Variant const &value) {
-         set_particle_property([&value](Particle &p) {
-           p.ext_force() = get_value<Utils::Vector3d>(value);
-         });
+         set_particle_property(&Particle::ext_force, value);
        },
        [this]() { return get_particle_data(m_pid).ext_force(); }},
 #ifdef ESPRESSO_ROTATION
       {"ext_torque",
        [this](Variant const &value) {
-         set_particle_property([&value](Particle &p) {
-           p.ext_torque() = get_value<Utils::Vector3d>(value);
-         });
+         set_particle_property(&Particle::ext_torque, value);
        },
        [this]() { return get_particle_data(m_pid).ext_torque(); }},
 #endif // ESPRESSO_ROTATION

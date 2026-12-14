@@ -154,11 +154,7 @@ void vs_relative_update_particles(CellStructure &cell_structure,
         auto push = LeesEdwards::Push(box_geo);
         push(p, 1); // includes a position fold
       } else {
-        Utils::Vector3d position = pos;
-        Utils::Vector3i image_box = img;
-        box_geo.fold_position(position, image_box);
-        pos = position;
-        img = image_box;
+        box_geo.fold_position(pos, img);
       }
     }
 
