@@ -36,7 +36,6 @@
 #include <utility>
 
 // forward declaration
-
 namespace System {
 class System;
 }

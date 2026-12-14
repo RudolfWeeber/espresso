@@ -14,9 +14,10 @@ crucial for a fast MD code. Therefore the particle data needs some more
 elaborate organization, which will be presented here. A particle itself
 is represented by a lightweight view (``Particle``) of one row in an
 array-based particle store (``ParticleStore``), whose columns hold basic
-physical properties such as position, force or charge. The particles are organized in one or
-more particle lists on each node, called ``CellPList``. The cells are
-arranged by several possible systems, as described in :ref:`Cell systems`.
+physical properties such as position, force or charge. The particles are
+organized in one or more particle lists on each node, called ``CellPList``.
+The cells are arranged by several possible systems, as described in
+:ref:`Cell systems`.
 A cell system defines a way the particles are stored in |es|, i.e.
 how they are distributed onto the processor nodes and how they are
 organized on each of them. Moreover a cell system also defines
