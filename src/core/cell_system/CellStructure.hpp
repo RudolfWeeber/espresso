@@ -389,6 +389,11 @@ private:
     }
   }
 
+  /** @brief Cell @p index in @c for_each_store_cell order. */
+  Cell *store_cell(std::size_t index) const;
+  /** @brief Number of cells visited by @c for_each_store_cell. */
+  std::size_t number_of_store_cells() const;
+
   /**
    * @brief Plan the next store rebuild.
    *

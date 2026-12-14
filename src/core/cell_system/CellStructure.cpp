@@ -67,6 +67,7 @@
 #include <iterator>
 #include <memory>
 #include <numbers>
+#include <numeric>
 #include <optional>
 #include <ranges>
 #include <set>
@@ -497,27 +498,79 @@ CellStructure::CellStructure(BoxGeometry const &box)
   mark_particle_store_dirty();
 }
 
+Cell *CellStructure::store_cell(std::size_t const index) const {
+  auto const local_cells = decomposition().local_cells();
+  if (index < local_cells.size()) {
+    return local_cells[index];
+  }
+  return decomposition().ghost_cells()[index - local_cells.size()];
+}
+
+std::size_t CellStructure::number_of_store_cells() const {
+  return decomposition().local_cells().size() +
+         decomposition().ghost_cells().size();
+}
+
 CellStructure::StoreRebuildPlan CellStructure::plan_store_rebuild() const {
   StoreRebuildPlan plan;
+  auto const n_cells = number_of_store_cells();
   auto const n_local_cells = decomposition().local_cells().size();
-  for_each_store_cell([&plan, n_local_cells](Cell const &cell) {
-    auto const offset = plan.permutation.size();
-    for (int const old_row : cell.rows()) {
-      plan.permutation.push_back(old_row);
-    }
-    for (auto const &staged : cell.staged()) {
+  auto const cells = Kokkos::RangePolicy<Kokkos::DefaultHostExecutionSpace>(
+      std::size_t{0}, n_cells);
+
+  std::vector<std::size_t> sizes(n_cells);
+  Kokkos::parallel_for("plan_store_rebuild_sizes", cells,
+                       [this, &sizes](std::size_t const i) {
+                         auto const *cell = store_cell(i);
+                         sizes[i] = cell->rows().size() + cell->staged().size();
+                       });
+  Kokkos::DefaultHostExecutionSpace().fence();
+
+  std::vector<std::size_t> offsets(n_cells);
+  std::exclusive_scan(sizes.begin(), sizes.end(), offsets.begin(),
+                      std::size_t{0});
+  auto const n_total = (n_cells == 0u) ? 0u : offsets.back() + sizes.back();
+
+  plan.permutation.resize(n_total);
+  Kokkos::parallel_for("plan_store_rebuild_permutation", cells,
+                       [this, &offsets, &plan](std::size_t const i) {
+                         auto const *cell = store_cell(i);
+                         auto new_row = offsets[i];
+                         for (int const old_row : cell->rows()) {
+                           plan.permutation[new_row++] = old_row;
+                         }
+                         std::fill_n(plan.permutation.begin() +
+                                         static_cast<std::ptrdiff_t>(new_row),
+                                     cell->staged().size(), -1);
+                       });
+  Kokkos::DefaultHostExecutionSpace().fence();
+
+  plan.cell_ranges.reserve(n_cells);
+  for (std::size_t i = 0u; i < n_cells; ++i) {
+    plan.cell_ranges.emplace_back(offsets[i], sizes[i]);
+    auto const &staged_rows = store_cell(i)->staged();
+    auto new_row = offsets[i] + sizes[i] - staged_rows.size();
+    for (auto const &staged : staged_rows) {
       if (staged.source_store != nullptr) {
-        plan.staged_copies.push_back(
-            {staged.source_store, staged.source_row,
-             static_cast<int>(plan.permutation.size())});
+        plan.staged_copies.push_back({staged.source_store, staged.source_row,
+                                      static_cast<int>(new_row)});
       }
-      plan.permutation.push_back(-1);
+      ++new_row;
     }
-    plan.cell_ranges.emplace_back(offset, plan.permutation.size() - offset);
-    if (plan.cell_ranges.size() == n_local_cells) {
-      plan.number_of_local_rows = plan.permutation.size();
-    }
-  });
+  }
+  if (n_local_cells != 0u) {
+    plan.number_of_local_rows =
+        offsets[n_local_cells - 1u] + sizes[n_local_cells - 1u];
+  }
+
+#ifdef ESPRESSO_ADDITIONAL_CHECKS
+  // The store permutation requires distinct source rows.
+  std::vector<int> old_rows;
+  std::ranges::copy_if(plan.permutation, std::back_inserter(old_rows),
+                       [](int const old_row) { return old_row >= 0; });
+  std::ranges::sort(old_rows);
+  assert(std::ranges::adjacent_find(old_rows) == old_rows.end());
+#endif
   return plan;
 }
 
@@ -598,13 +651,17 @@ void CellStructure::ensure_particle_store_synchronized() {
   }
 
   // Write the new ranges back onto the cells.
-  auto range = plan.cell_ranges.begin();
-  for_each_store_cell([&range](Cell &cell) {
-    auto const &[offset, count] = *range++;
-    cell.set_range(offset, count);
-    cell.staged().clear();
-  });
-  assert(range == plan.cell_ranges.end());
+  assert(plan.cell_ranges.size() == number_of_store_cells());
+  Kokkos::parallel_for("write_store_cell_ranges",
+                       Kokkos::RangePolicy<Kokkos::DefaultHostExecutionSpace>(
+                           std::size_t{0}, plan.cell_ranges.size()),
+                       [this, &plan](std::size_t const i) {
+                         auto *cell = store_cell(i);
+                         auto const &[offset, count] = plan.cell_ranges[i];
+                         cell->set_range(offset, count);
+                         cell->staged().clear();
+                       });
+  Kokkos::DefaultHostExecutionSpace().fence();
 
   // Staged rows must stay valid until this commit, so the staging store is
   // cleared here and not at the end of a resort.

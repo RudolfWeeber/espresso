@@ -36,6 +36,8 @@ namespace utf = boost::unit_test;
 #include "bonded_interactions/bonded_interaction_data.hpp"
 #include "bonded_interactions/fene.hpp"
 #include "bonded_interactions/harmonic.hpp"
+#include "cell_system/Cell.hpp"
+#include "cell_system/CellParticleStorage.hpp"
 #include "cell_system/CellStructure.hpp"
 #include "cell_system/CellStructureType.hpp"
 #include "collision_detection/utils.hpp"
@@ -964,6 +966,118 @@ BOOST_FIXTURE_TEST_CASE(collision_view_reresolution_regression,
   remove_particle(pid_base);
   remove_particle(pid_new);
   remove_particle(20);
+  system.on_particle_change();
+}
+
+// A store rebuild lays out the cells in order, local cells before ghost
+// cells. Each cell holds its surviving rows in their old order, then its
+// staged rows.
+BOOST_FIXTURE_TEST_CASE(plan_store_rebuild_order, ParticleFactory) {
+  auto const comm = boost::mpi::communicator();
+  // Single-rank: deterministic cell ordering / row assignment.
+  if (comm.size() != 1) {
+    return;
+  }
+  auto const box_l = 12.;
+  auto &system = *espresso::system;
+  system.set_box_l(Utils::Vector3d::broadcast(box_l));
+  system.set_time_step(0.001);
+  system.cell_structure->set_verlet_skin(0.4);
+  auto &cs = *system.cell_structure;
+
+  // Two particles per cell in four cells.
+  auto const first_pid = 100;
+  auto pid = first_pid;
+  for (auto const x : {1.0, 4.0, 7.0, 10.0}) {
+    create_particle({x, 1.0, 1.0}, pid++, 0);
+    create_particle({x, 1.1, 1.0}, pid++, 0);
+  }
+  cs.resort_particles(/* global */ false);
+
+  // Move two particles to other cells, then remove two others.
+  auto const moved_pids = std::vector<int>{first_pid + 1, first_pid + 4};
+  auto const removed_pids = std::vector<int>{first_pid + 2, first_pid + 7};
+  cs.get_local_particle(moved_pids[0])->pos() = {7.0, 6.0, 1.0};
+  cs.get_local_particle(moved_pids[1])->pos() = {1.0, 6.0, 6.0};
+  for (auto const removed_pid : removed_pids) {
+    cs.remove_particle(removed_pid);
+  }
+  cs.resort_particles(/* global */ false, /* commit */ false);
+
+  // Stage new ghost rows into two ghost cells.
+  auto const &decomposition = std::as_const(cs).decomposition();
+  auto const ghost_cells = decomposition.ghost_cells();
+  BOOST_REQUIRE_GE(ghost_cells.size(), 2u);
+  CellParticleStorage::resize_ghost_storage(*ghost_cells.front(), 2u);
+  CellParticleStorage::resize_ghost_storage(*ghost_cells.back(), 1u);
+
+  // Expected layout: per cell, the live rows in old order, then the staged
+  // rows; local cells before ghost cells.
+  auto const &store = cs.particle_store();
+  std::vector<std::pair<std::size_t, std::size_t>> expected_ranges;
+  std::vector<int> expected_ids;
+  std::vector<int> old_rows;
+  std::vector<int> staged_local_ids;
+  auto const plan_cell = [&](Cell const &cell, bool is_local) {
+    auto const offset = expected_ids.size();
+    for (int const row : cell.rows()) {
+      old_rows.push_back(row);
+      expected_ids.push_back(store.id(row));
+    }
+    for (auto const &staged : cell.staged()) {
+      auto const id = staged.source_store == nullptr
+                          ? -1
+                          : staged.source_store->id(staged.source_row);
+      expected_ids.push_back(id);
+      if (is_local) {
+        staged_local_ids.push_back(id);
+      }
+    }
+    expected_ranges.emplace_back(offset, expected_ids.size() - offset);
+  };
+  for (auto const *cell : decomposition.local_cells()) {
+    plan_cell(*cell, true);
+  }
+  auto const number_of_local_rows = expected_ids.size();
+  for (auto const *cell : ghost_cells) {
+    plan_cell(*cell, false);
+  }
+
+  // The moved particles are staged, the removed ones are gone, and every
+  // surviving row moves to exactly one new row.
+  std::ranges::sort(staged_local_ids);
+  BOOST_TEST(staged_local_ids == moved_pids, boost::test_tools::per_element());
+  for (auto const removed_pid : removed_pids) {
+    BOOST_CHECK(std::ranges::find(expected_ids, removed_pid) ==
+                expected_ids.end());
+  }
+  BOOST_CHECK_EQUAL(number_of_local_rows, 6u);
+  BOOST_CHECK_EQUAL(expected_ids.size(), 9u);
+  std::ranges::sort(old_rows);
+  BOOST_CHECK(std::ranges::adjacent_find(old_rows) == old_rows.end());
+
+  cs.ensure_particle_store_synchronized();
+
+  BOOST_CHECK_EQUAL(store.number_of_local_particles(), number_of_local_rows);
+  BOOST_REQUIRE_EQUAL(store.number_of_particles(), expected_ids.size());
+  for (std::size_t row = 0u; row < expected_ids.size(); ++row) {
+    BOOST_CHECK_EQUAL(store.id(static_cast<int>(row)), expected_ids[row]);
+  }
+  auto expected_range = expected_ranges.begin();
+  auto const check_range = [&expected_range](Cell const &cell) {
+    auto const &[offset, count] = *expected_range++;
+    BOOST_CHECK_EQUAL(cell.offset(), offset);
+    BOOST_CHECK_EQUAL(cell.count(), count);
+    BOOST_CHECK(cell.staged().empty());
+  };
+  for (auto const *cell : decomposition.local_cells()) {
+    check_range(*cell);
+  }
+  for (auto const *cell : ghost_cells) {
+    check_range(*cell);
+  }
+  BOOST_CHECK(expected_range == expected_ranges.end());
+
   system.on_particle_change();
 }
 
