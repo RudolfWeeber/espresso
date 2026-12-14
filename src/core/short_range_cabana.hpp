@@ -68,6 +68,20 @@ commit_particle(Particle const &p, auto const index,
   }
 }
 
+/** @brief Reads particle positions through a base pointer plus row and
+ *  component strides. */
+struct StridedPositionReader {
+  double const *base;
+  std::size_t row_stride;
+  std::size_t component_stride;
+
+  Utils::Vector3d operator()(std::size_t const row) const {
+    auto const *const row_base = base + row * row_stride;
+    return {row_base[0u], row_base[component_stride],
+            row_base[2u * component_stride]};
+  }
+};
+
 ESPRESSO_ATTR_ALWAYS_INLINE inline void
 link_cell_kokkos(std::span<Cell *const> cells, BoxGeometry const &box_geo,
                  auto const &verlet_criterion,
@@ -79,23 +93,34 @@ link_cell_kokkos(std::span<Cell *const> cells, BoxGeometry const &box_geo,
   // but ghost particles from other ranks may have larger particle ids;
   // -1 is used as a sentinel value for particle ids from other threads
 
+  if (cells.empty()) {
+    return;
+  }
+  // All cells share one store. Raw id/position columns are the hottest loads
+  // of the Verlet build; the Particle views are still needed by
+  // verlet_criterion.
+  auto &store = cells.front()->store();
+  auto const *const id_column = store.id_view().data();
+  auto const &position_view = store.position_view();
+  StridedPositionReader read_position{
+      position_view.data(), static_cast<std::size_t>(position_view.stride(0)),
+      static_cast<std::size_t>(position_view.stride(1))};
+
   // Component-major layout only: gather positions into an interleaved
-  // scratch buffer once per Verlet build, so each candidate read touches
-  // one cache line instead of three.
+  // scratch buffer, so each candidate read touches one cache line instead of
+  // three. The gather is O(N) per call: once per Verlet build, but on every
+  // force, energy and pressure evaluation on the link-cell fallback.
   std::vector<double> interleaved_positions;
   if constexpr (std::is_same_v<ParticleStore::StateVectorLayout,
                                Kokkos::LayoutLeft>) {
-    if (not cells.empty()) {
-      auto &store = cells.front()->store();
-      auto const &position_view = store.position_view();
-      auto const total = store.number_of_particles();
-      interleaved_positions.resize(3u * total);
-      for (std::size_t row = 0u; row < total; ++row) {
-        interleaved_positions[3u * row + 0u] = position_view(row, 0);
-        interleaved_positions[3u * row + 1u] = position_view(row, 1);
-        interleaved_positions[3u * row + 2u] = position_view(row, 2);
-      }
+    auto const total = store.number_of_particles();
+    interleaved_positions.resize(3u * total);
+    for (std::size_t row = 0u; row < total; ++row) {
+      interleaved_positions[3u * row + 0u] = position_view(row, 0);
+      interleaved_positions[3u * row + 1u] = position_view(row, 1);
+      interleaved_positions[3u * row + 2u] = position_view(row, 2);
     }
+    read_position = {interleaved_positions.data(), 3u, 1u};
   }
 
   // Hoist the cuboid minimum-image parameters by value: the fold runs once
@@ -113,26 +138,11 @@ link_cell_kokkos(std::span<Cell *const> cells, BoxGeometry const &box_geo,
 
   // Iterate store rows directly and rebind two views per work item; one
   // cell per work item keeps this thread-safe.
-  auto intra_kernel = [&cells, minimum_image_dist2, &verlet_criterion,
-                       &id_to_index, &intra_operator, &interleaved_positions,
-                       max_id](const int i) {
-    auto &store = cells[i]->store();
+  auto intra_kernel = [&cells, &store, id_column, read_position,
+                       minimum_image_dist2, &verlet_criterion, &id_to_index,
+                       &intra_operator, max_id](const int i) {
     auto const offset = cells[i]->offset();
     auto const n = cells[i]->count();
-    // Raw id/position columns: the hottest loads of the Verlet build.
-    // The Particle views are still needed by verlet_criterion.
-    auto const *const id_column = store.id_view().data();
-    // Positions are read as base pointer plus row and component strides.
-    auto const &position_view = store.position_view();
-    bool const use_scratch = not interleaved_positions.empty();
-    auto const *const position_column =
-        use_scratch ? interleaved_positions.data() : position_view.data();
-    auto const pos_row_stride =
-        use_scratch ? std::size_t{3u}
-                    : static_cast<std::size_t>(position_view.stride(0));
-    auto const pos_comp_stride =
-        use_scratch ? std::size_t{1u}
-                    : static_cast<std::size_t>(position_view.stride(1));
     Particle p1, p2;
     for (std::size_t a = 0u; a < n; ++a) {
       auto const row_a = offset + a;
@@ -140,20 +150,13 @@ link_cell_kokkos(std::span<Cell *const> cells, BoxGeometry const &box_geo,
       if (id_column[row_a] <= max_id) {
         auto const ii = id_to_index(id_column[row_a]);
         if (ii >= 0) {
-          auto const *const p1_base = position_column + row_a * pos_row_stride;
-          auto const p1_pos =
-              Utils::Vector3d{p1_base[0u], p1_base[pos_comp_stride],
-                              p1_base[2u * pos_comp_stride]};
+          auto const p1_pos = read_position(row_a);
           // pairs in this cell
           for (std::size_t b = a + 1u; b < n; ++b) {
             auto const row_b = offset + b;
             if (id_column[row_b] <= max_id) {
               p2.attach_to_store(store, static_cast<int>(row_b));
-              auto const *const p2_base =
-                  position_column + row_b * pos_row_stride;
-              auto const p2_pos =
-                  Utils::Vector3d{p2_base[0u], p2_base[pos_comp_stride],
-                                  p2_base[2u * pos_comp_stride]};
+              auto const p2_pos = read_position(row_b);
               if (verlet_criterion(p1, p2,
                                    minimum_image_dist2(p1_pos, p2_pos))) {
                 auto const jj = id_to_index(id_column[row_b]);
@@ -168,24 +171,11 @@ link_cell_kokkos(std::span<Cell *const> cells, BoxGeometry const &box_geo,
     }
   };
 
-  auto inter_kernel = [&cells, minimum_image_dist2, &verlet_criterion,
-                       &id_to_index, &inter_operator, &interleaved_positions,
-                       max_id](const int i) {
-    auto &store = cells[i]->store();
+  auto inter_kernel = [&cells, &store, id_column, read_position,
+                       minimum_image_dist2, &verlet_criterion, &id_to_index,
+                       &inter_operator, max_id](const int i) {
     auto const offset = cells[i]->offset();
     auto const n = cells[i]->count();
-    // All cells share one store, so the pointers are valid for neighbors.
-    auto const *const id_column = store.id_view().data();
-    auto const &position_view = store.position_view();
-    bool const use_scratch = not interleaved_positions.empty();
-    auto const *const position_column =
-        use_scratch ? interleaved_positions.data() : position_view.data();
-    auto const pos_row_stride =
-        use_scratch ? std::size_t{3u}
-                    : static_cast<std::size_t>(position_view.stride(0));
-    auto const pos_comp_stride =
-        use_scratch ? std::size_t{1u}
-                    : static_cast<std::size_t>(position_view.stride(1));
     Particle p1, p2;
     for (std::size_t a = 0u; a < n; ++a) {
       auto const row_a = offset + a;
@@ -193,10 +183,7 @@ link_cell_kokkos(std::span<Cell *const> cells, BoxGeometry const &box_geo,
       if (id_column[row_a] <= max_id) {
         auto const ii = id_to_index(id_column[row_a]);
         if (ii >= 0) {
-          auto const *const p1_base = position_column + row_a * pos_row_stride;
-          auto const p1_pos =
-              Utils::Vector3d{p1_base[0u], p1_base[pos_comp_stride],
-                              p1_base[2u * pos_comp_stride]};
+          auto const p1_pos = read_position(row_a);
           // pairs with neighboring cells
           for (auto *neighbor : cells[i]->neighbors().red()) {
             auto &nb_store = neighbor->store();
@@ -206,11 +193,7 @@ link_cell_kokkos(std::span<Cell *const> cells, BoxGeometry const &box_geo,
               auto const row_k = nb_offset + k;
               if (id_column[row_k] <= max_id) {
                 p2.attach_to_store(nb_store, static_cast<int>(row_k));
-                auto const *const p2_base =
-                    position_column + row_k * pos_row_stride;
-                auto const p2_pos =
-                    Utils::Vector3d{p2_base[0u], p2_base[pos_comp_stride],
-                                    p2_base[2u * pos_comp_stride]};
+                auto const p2_pos = read_position(row_k);
                 if (verlet_criterion(p1, p2,
                                      minimum_image_dist2(p1_pos, p2_pos))) {
                   auto const jj = id_to_index(id_column[row_k]);
