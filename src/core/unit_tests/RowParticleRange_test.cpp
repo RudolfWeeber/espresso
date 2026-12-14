@@ -204,6 +204,14 @@ BOOST_AUTO_TEST_CASE(row_range_skips_pending_removed) {
     std::vector<int> const expected{0, 1, 3, 4};
     BOOST_CHECK(rows == expected);
   }
+  // Iterators stay valid after the span they came from is destroyed.
+  {
+    auto const first = cell.rows().begin();
+    auto const last = cell.rows().end();
+    std::vector<int> rows(first, last);
+    std::vector<int> const expected{0, 1, 3, 4};
+    BOOST_CHECK(rows == expected);
+  }
 
   // Also drop the first (row 0) and last (row 4): only 501, 503 remain.
   store.mark_pending_removal(0);

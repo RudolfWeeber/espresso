@@ -25,6 +25,80 @@
 #include <iterator>
 
 /**
+ * @brief Number of rows in @c [offset, offset + count) that are not marked
+ * pending-removed on @p store. A null store has no pending removals.
+ */
+inline std::size_t count_live_rows(std::size_t offset, std::size_t count,
+                                   ParticleStore const *store) {
+  if (store == nullptr or not store->has_pending_removals()) {
+    return count;
+  }
+  std::size_t live = 0u;
+  for (std::size_t raw = offset; raw < offset + count; ++raw) {
+    if (not store->is_pending_removal(static_cast<int>(raw))) {
+      ++live;
+    }
+  }
+  return live;
+}
+
+/**
+ * @brief Forward iterator over the store rows of a range that are not
+ * marked pending-removed.
+ *
+ * The iterator holds the range end and the store, so it does not refer to
+ * the range object it came from.
+ */
+class LiveRowIterator {
+  std::size_t m_row;
+  std::size_t m_end;
+  ParticleStore const *m_store;
+
+  // First row at or after `raw` that is not pending removal, clamped to m_end.
+  // The store-level flag avoids a per-row mask load in the steady state.
+  std::size_t skip_removed(std::size_t raw) const {
+    if (m_store == nullptr or not m_store->has_pending_removals()) {
+      return raw;
+    }
+    while (raw < m_end and m_store->is_pending_removal(static_cast<int>(raw))) {
+      ++raw;
+    }
+    return raw;
+  }
+
+public:
+  using value_type = int;
+  using reference = int;
+  using pointer = void;
+  using difference_type = std::ptrdiff_t;
+  using iterator_category = std::forward_iterator_tag;
+
+  LiveRowIterator() : m_row(0u), m_end(0u), m_store(nullptr) {}
+  /** @brief Iterator at the first live row in @c [row, end). */
+  LiveRowIterator(std::size_t row, std::size_t end, ParticleStore const *store)
+      : m_row(row), m_end(end), m_store(store) {
+    m_row = skip_removed(m_row);
+  }
+
+  int operator*() const { return static_cast<int>(m_row); }
+  LiveRowIterator &operator++() {
+    m_row = skip_removed(m_row + 1u);
+    return *this;
+  }
+  LiveRowIterator operator++(int) {
+    auto const copy = *this;
+    ++(*this);
+    return copy;
+  }
+  bool operator==(LiveRowIterator const &rhs) const {
+    return m_row == rhs.m_row;
+  }
+  bool operator!=(LiveRowIterator const &rhs) const {
+    return not(*this == rhs);
+  }
+};
+
+/**
  * @brief View over the contiguous store-row range of a @ref Cell.
  *
  * Rows dropped between store rebuilds are marked pending-removed on the
@@ -36,50 +110,8 @@ class CellRowSpan {
   std::size_t m_count;
   ParticleStore const *m_store;
 
-  // First row at or after `raw` that is not pending-removed, or the range end.
-  std::size_t skip_removed(std::size_t raw) const {
-    auto const end = m_offset + m_count;
-    while (raw < end and m_store != nullptr and
-           m_store->is_pending_removal(static_cast<int>(raw))) {
-      ++raw;
-    }
-    return raw;
-  }
-
 public:
-  /** @brief Forward iterator over the rows not pending removal. */
-  class const_iterator {
-    std::size_t m_raw;
-    CellRowSpan const *m_span;
-
-  public:
-    using value_type = int;
-    using reference = int;
-    using pointer = void;
-    using difference_type = std::ptrdiff_t;
-    using iterator_category = std::forward_iterator_tag;
-
-    const_iterator() : m_raw(0u), m_span(nullptr) {}
-    const_iterator(std::size_t raw, CellRowSpan const *span)
-        : m_raw(raw), m_span(span) {}
-
-    int operator*() const { return static_cast<int>(m_raw); }
-    const_iterator &operator++() {
-      m_raw = m_span->skip_removed(m_raw + 1u);
-      return *this;
-    }
-    const_iterator operator++(int) {
-      auto const copy = *this;
-      ++(*this);
-      return copy;
-    }
-    bool operator==(const_iterator const &rhs) const {
-      return m_raw == rhs.m_raw;
-    }
-    bool operator!=(const_iterator const &rhs) const {
-      return not(*this == rhs);
-    }
-  };
+  using const_iterator = LiveRowIterator;
 
   CellRowSpan(std::size_t offset, std::size_t count, ParticleStore const *store)
       : m_offset(offset), m_count(count), m_store(store) {}
@@ -89,21 +121,16 @@ public:
   /** @brief Raw row count, including pending-removed rows. */
   std::size_t count() const { return m_count; }
 
-  const_iterator begin() const { return {skip_removed(m_offset), this}; }
-  const_iterator end() const { return {m_offset + m_count, this}; }
+  const_iterator begin() const {
+    return {m_offset, m_offset + m_count, m_store};
+  }
+  const_iterator end() const {
+    return {m_offset + m_count, m_offset + m_count, m_store};
+  }
 
   /** @brief Number of rows not pending removal. */
   std::size_t size() const {
-    if (m_store == nullptr) {
-      return m_count;
-    }
-    std::size_t live = 0u;
-    for (std::size_t raw = m_offset; raw < m_offset + m_count; ++raw) {
-      if (not m_store->is_pending_removal(static_cast<int>(raw))) {
-        ++live;
-      }
-    }
-    return live;
+    return count_live_rows(m_offset, m_count, m_store);
   }
 
   bool empty() const { return begin() == end(); }
