@@ -66,21 +66,21 @@ public:
 #else
   using StateVectorLayout = Kokkos::LayoutLeft;
 #endif
-  using Column = Kokkos::DualView<double *[3], StateVectorLayout>;
-  using IntegerColumn = Kokkos::DualView<int *[3], StateVectorLayout>;
+  using Vector3dColumn = Kokkos::DualView<double *[3], StateVectorLayout>;
+  using Vector3iColumn = Kokkos::DualView<int *[3], StateVectorLayout>;
   using QuaternionColumn = Kokkos::DualView<double *[4], StateVectorLayout>;
-  using ScalarColumn = Kokkos::DualView<double *>;
+  using DoubleColumn = Kokkos::DualView<double *>;
   using ShortColumn = Kokkos::DualView<short *>;
-  using IntScalarColumn = Kokkos::DualView<int *>;
+  using IntColumn = Kokkos::DualView<int *>;
   using Uint8Column = Kokkos::DualView<std::uint8_t *>;
 
   // Friction coefficients are vectors with ESPRESSO_PARTICLE_ANISOTROPY.
 #ifdef ESPRESSO_PARTICLE_ANISOTROPY
   using GammaValue = Utils::Vector3d;
-  using GammaColumn = Column;
+  using GammaColumn = Vector3dColumn;
 #else
   using GammaValue = double;
-  using GammaColumn = ScalarColumn;
+  using GammaColumn = DoubleColumn;
 #endif
 
   ParticleStore() = default;
@@ -169,55 +169,55 @@ public:
 
   /** Release all Kokkos-backed columns; call before Kokkos::finalize. */
   void release_columns() {
-    m_force = Column{};
+    m_force = Vector3dColumn{};
 #ifdef ESPRESSO_ROTATION
-    m_torque = Column{};
+    m_torque = Vector3dColumn{};
 #endif
 #ifdef ESPRESSO_BOND_CONSTRAINT
-    m_rattle_correction = Column{};
+    m_rattle_correction = Vector3dColumn{};
 #endif
-    m_position = Column{};
-    m_image_box = IntegerColumn{};
+    m_position = Vector3dColumn{};
+    m_image_box = Vector3iColumn{};
 #ifdef ESPRESSO_ROTATION
     m_quaternion = QuaternionColumn{};
 #endif
-    m_position_at_last_verlet_update = Column{};
+    m_position_at_last_verlet_update = Vector3dColumn{};
 #ifdef ESPRESSO_BOND_CONSTRAINT
-    m_position_last_time_step = Column{};
+    m_position_last_time_step = Vector3dColumn{};
 #endif
-    m_lees_edwards_offset = ScalarColumn{};
+    m_lees_edwards_offset = DoubleColumn{};
     m_lees_edwards_flag = ShortColumn{};
-    m_velocity = Column{};
+    m_velocity = Vector3dColumn{};
 #ifdef ESPRESSO_ROTATION
-    m_angular_velocity = Column{};
+    m_angular_velocity = Vector3dColumn{};
 #endif
-    m_old_force = Column{};
+    m_old_force = Vector3dColumn{};
 #ifdef ESPRESSO_ROTATION
-    m_old_torque = Column{};
+    m_old_torque = Vector3dColumn{};
 #endif
 #ifdef ESPRESSO_BOND_CONSTRAINT
-    m_old_rattle_correction = Column{};
+    m_old_rattle_correction = Vector3dColumn{};
 #endif
-    m_old_position = Column{};
-    m_old_image_box = IntegerColumn{};
+    m_old_position = Vector3dColumn{};
+    m_old_image_box = Vector3iColumn{};
 #ifdef ESPRESSO_ROTATION
     m_old_quaternion = QuaternionColumn{};
 #endif
-    m_old_position_at_last_verlet_update = Column{};
+    m_old_position_at_last_verlet_update = Vector3dColumn{};
 #ifdef ESPRESSO_BOND_CONSTRAINT
-    m_old_position_last_time_step = Column{};
+    m_old_position_last_time_step = Vector3dColumn{};
 #endif
-    m_old_lees_edwards_offset = ScalarColumn{};
+    m_old_lees_edwards_offset = DoubleColumn{};
     m_old_lees_edwards_flag = ShortColumn{};
-    m_old_velocity = Column{};
+    m_old_velocity = Vector3dColumn{};
 #ifdef ESPRESSO_ROTATION
-    m_old_angular_velocity = Column{};
+    m_old_angular_velocity = Vector3dColumn{};
 #endif
     // Parameter columns.
-    m_id = IntScalarColumn{};
-    m_mol_id = IntScalarColumn{};
-    m_type = IntScalarColumn{};
-    m_propagation = IntScalarColumn{};
+    m_id = IntColumn{};
+    m_mol_id = IntColumn{};
+    m_type = IntColumn{};
+    m_propagation = IntColumn{};
 #ifdef ESPRESSO_ROTATION
     m_rotation = Uint8Column{};
 #endif
@@ -225,27 +225,27 @@ public:
     m_ext_flag = Uint8Column{};
 #endif
 #ifdef ESPRESSO_MASS
-    m_mass = ScalarColumn{};
+    m_mass = DoubleColumn{};
 #endif
 #ifdef ESPRESSO_ELECTROSTATICS
-    m_q = ScalarColumn{};
+    m_q = DoubleColumn{};
 #endif
 #ifdef ESPRESSO_DIPOLES
-    m_dipm = ScalarColumn{};
+    m_dipm = DoubleColumn{};
 #endif
 #ifdef ESPRESSO_ROTATIONAL_INERTIA
-    m_rinertia = Column{};
+    m_rinertia = Vector3dColumn{};
 #endif
 #ifdef ESPRESSO_LB_ELECTROHYDRODYNAMICS
-    m_mu_E = Column{};
+    m_mu_E = Vector3dColumn{};
 #endif
 #ifdef ESPRESSO_DIPOLE_FIELD_TRACKING
-    m_dip_fld = Column{};
+    m_dip_fld = Vector3dColumn{};
 #endif
 #ifdef ESPRESSO_EXTERNAL_FORCES
-    m_ext_force = Column{};
+    m_ext_force = Vector3dColumn{};
 #ifdef ESPRESSO_ROTATION
-    m_ext_torque = Column{};
+    m_ext_torque = Vector3dColumn{};
 #endif
 #endif
 #ifdef ESPRESSO_THERMOSTAT_PER_PARTICLE
@@ -255,10 +255,10 @@ public:
 #endif
 #endif
     // Parameter spares.
-    m_old_id = IntScalarColumn{};
-    m_old_mol_id = IntScalarColumn{};
-    m_old_type = IntScalarColumn{};
-    m_old_propagation = IntScalarColumn{};
+    m_old_id = IntColumn{};
+    m_old_mol_id = IntColumn{};
+    m_old_type = IntColumn{};
+    m_old_propagation = IntColumn{};
 #ifdef ESPRESSO_ROTATION
     m_old_rotation = Uint8Column{};
 #endif
@@ -266,27 +266,27 @@ public:
     m_old_ext_flag = Uint8Column{};
 #endif
 #ifdef ESPRESSO_MASS
-    m_old_mass = ScalarColumn{};
+    m_old_mass = DoubleColumn{};
 #endif
 #ifdef ESPRESSO_ELECTROSTATICS
-    m_old_q = ScalarColumn{};
+    m_old_q = DoubleColumn{};
 #endif
 #ifdef ESPRESSO_DIPOLES
-    m_old_dipm = ScalarColumn{};
+    m_old_dipm = DoubleColumn{};
 #endif
 #ifdef ESPRESSO_ROTATIONAL_INERTIA
-    m_old_rinertia = Column{};
+    m_old_rinertia = Vector3dColumn{};
 #endif
 #ifdef ESPRESSO_LB_ELECTROHYDRODYNAMICS
-    m_old_mu_E = Column{};
+    m_old_mu_E = Vector3dColumn{};
 #endif
 #ifdef ESPRESSO_DIPOLE_FIELD_TRACKING
-    m_old_dip_fld = Column{};
+    m_old_dip_fld = Vector3dColumn{};
 #endif
 #ifdef ESPRESSO_EXTERNAL_FORCES
-    m_old_ext_force = Column{};
+    m_old_ext_force = Vector3dColumn{};
 #ifdef ESPRESSO_ROTATION
-    m_old_ext_torque = Column{};
+    m_old_ext_torque = Vector3dColumn{};
 #endif
 #endif
 #ifdef ESPRESSO_THERMOSTAT_PER_PARTICLE
@@ -556,9 +556,9 @@ public:
   // -- typed zero-extent dummy views ----------------------------------------
   // Placeholders for columns of compiled-out features; any access traps
   // under bounds checking.
-  auto dummy_vector_view() { return Column{}.view_host(); }
+  auto dummy_vector_view() { return Vector3dColumn{}.view_host(); }
   auto dummy_quaternion_view() { return QuaternionColumn{}.view_host(); }
-  auto dummy_scalar_view() { return ScalarColumn{}.view_host(); }
+  auto dummy_scalar_view() { return DoubleColumn{}.view_host(); }
   auto dummy_uint8_view() { return Uint8Column{}.view_host(); }
 
   // -- host parameter sidecars ----------------------------------------------
@@ -614,7 +614,7 @@ private:
   void swap_and_grow_generations(std::size_t n_local, std::size_t n_ghost);
 
   // -- proxy factories for the various column kinds -------------------------
-  VectorReference column_reference(Column &column, int const row) {
+  VectorReference column_reference(Vector3dColumn &column, int const row) {
     assert(row >= 0 and static_cast<std::size_t>(row) < number_of_particles());
     // view_host() returns by value with KOKKOS_ENABLE_DEPRECATED_CODE_4,
     // so bind by const reference; Views are shallow-const, the element stays
@@ -623,19 +623,20 @@ private:
     // Layout-agnostic: base address of component 0 plus component stride.
     return {&view(row, 0), view.stride(1)};
   }
-  Utils::Vector3d column_value(Column const &column, int const row) const {
+  Utils::Vector3d column_value(Vector3dColumn const &column,
+                               int const row) const {
     assert(row >= 0 and static_cast<std::size_t>(row) < number_of_particles());
     auto const &view = column.view_host();
     return {view(row, 0), view(row, 1), view(row, 2)};
   }
-  IntegerVectorReference integer_column_reference(IntegerColumn &column,
+  IntegerVectorReference integer_column_reference(Vector3iColumn &column,
                                                   int const row) {
     assert(row >= 0 and static_cast<std::size_t>(row) < number_of_particles());
     // Const-ref binding: see column_reference.
     auto const &view = column.view_host();
     return {&view(row, 0), view.stride(1)};
   }
-  Utils::Vector3i integer_column_value(IntegerColumn const &column,
+  Utils::Vector3i integer_column_value(Vector3iColumn const &column,
                                        int const row) const {
     assert(row >= 0 and static_cast<std::size_t>(row) < number_of_particles());
     auto const &view = column.view_host();
@@ -691,34 +692,34 @@ private:
   std::size_t m_pending_removal_count = 0u;
 
   // -- current-generation columns -------------------------------------------
-  Column m_force;
+  Vector3dColumn m_force;
 #ifdef ESPRESSO_ROTATION
-  Column m_torque;
+  Vector3dColumn m_torque;
 #endif
 #ifdef ESPRESSO_BOND_CONSTRAINT
-  Column m_rattle_correction;
+  Vector3dColumn m_rattle_correction;
 #endif
-  Column m_position;
-  IntegerColumn m_image_box;
+  Vector3dColumn m_position;
+  Vector3iColumn m_image_box;
 #ifdef ESPRESSO_ROTATION
   QuaternionColumn m_quaternion;
 #endif
-  Column m_position_at_last_verlet_update;
+  Vector3dColumn m_position_at_last_verlet_update;
 #ifdef ESPRESSO_BOND_CONSTRAINT
-  Column m_position_last_time_step;
+  Vector3dColumn m_position_last_time_step;
 #endif
-  ScalarColumn m_lees_edwards_offset;
+  DoubleColumn m_lees_edwards_offset;
   ShortColumn m_lees_edwards_flag;
-  Column m_velocity;
+  Vector3dColumn m_velocity;
 #ifdef ESPRESSO_ROTATION
-  Column m_angular_velocity;
+  Vector3dColumn m_angular_velocity;
 #endif
 
   // -- current-generation parameter columns ---------------------------------
-  IntScalarColumn m_id;
-  IntScalarColumn m_mol_id;
-  IntScalarColumn m_type;
-  IntScalarColumn m_propagation;
+  IntColumn m_id;
+  IntColumn m_mol_id;
+  IntColumn m_type;
+  IntColumn m_propagation;
 #ifdef ESPRESSO_ROTATION
   Uint8Column m_rotation;
 #endif
@@ -726,27 +727,27 @@ private:
   Uint8Column m_ext_flag;
 #endif
 #ifdef ESPRESSO_MASS
-  ScalarColumn m_mass;
+  DoubleColumn m_mass;
 #endif
 #ifdef ESPRESSO_ELECTROSTATICS
-  ScalarColumn m_q;
+  DoubleColumn m_q;
 #endif
 #ifdef ESPRESSO_DIPOLES
-  ScalarColumn m_dipm;
+  DoubleColumn m_dipm;
 #endif
 #ifdef ESPRESSO_ROTATIONAL_INERTIA
-  Column m_rinertia;
+  Vector3dColumn m_rinertia;
 #endif
 #ifdef ESPRESSO_LB_ELECTROHYDRODYNAMICS
-  Column m_mu_E;
+  Vector3dColumn m_mu_E;
 #endif
 #ifdef ESPRESSO_DIPOLE_FIELD_TRACKING
-  Column m_dip_fld;
+  Vector3dColumn m_dip_fld;
 #endif
 #ifdef ESPRESSO_EXTERNAL_FORCES
-  Column m_ext_force;
+  Vector3dColumn m_ext_force;
 #ifdef ESPRESSO_ROTATION
-  Column m_ext_torque;
+  Vector3dColumn m_ext_torque;
 #endif
 #endif
 #ifdef ESPRESSO_THERMOSTAT_PER_PARTICLE
@@ -776,34 +777,34 @@ private:
   // -- spare (previous-generation) columns ----------------------------------
   // Double buffers: during a rebuild they hold the read source, afterwards
   // they keep their capacity for the next swap.
-  Column m_old_force;
+  Vector3dColumn m_old_force;
 #ifdef ESPRESSO_ROTATION
-  Column m_old_torque;
+  Vector3dColumn m_old_torque;
 #endif
 #ifdef ESPRESSO_BOND_CONSTRAINT
-  Column m_old_rattle_correction;
+  Vector3dColumn m_old_rattle_correction;
 #endif
-  Column m_old_position;
-  IntegerColumn m_old_image_box;
+  Vector3dColumn m_old_position;
+  Vector3iColumn m_old_image_box;
 #ifdef ESPRESSO_ROTATION
   QuaternionColumn m_old_quaternion;
 #endif
-  Column m_old_position_at_last_verlet_update;
+  Vector3dColumn m_old_position_at_last_verlet_update;
 #ifdef ESPRESSO_BOND_CONSTRAINT
-  Column m_old_position_last_time_step;
+  Vector3dColumn m_old_position_last_time_step;
 #endif
-  ScalarColumn m_old_lees_edwards_offset;
+  DoubleColumn m_old_lees_edwards_offset;
   ShortColumn m_old_lees_edwards_flag;
-  Column m_old_velocity;
+  Vector3dColumn m_old_velocity;
 #ifdef ESPRESSO_ROTATION
-  Column m_old_angular_velocity;
+  Vector3dColumn m_old_angular_velocity;
 #endif
 
   // -- spare (previous-generation) parameter columns ------------------------
-  IntScalarColumn m_old_id;
-  IntScalarColumn m_old_mol_id;
-  IntScalarColumn m_old_type;
-  IntScalarColumn m_old_propagation;
+  IntColumn m_old_id;
+  IntColumn m_old_mol_id;
+  IntColumn m_old_type;
+  IntColumn m_old_propagation;
 #ifdef ESPRESSO_ROTATION
   Uint8Column m_old_rotation;
 #endif
@@ -811,27 +812,27 @@ private:
   Uint8Column m_old_ext_flag;
 #endif
 #ifdef ESPRESSO_MASS
-  ScalarColumn m_old_mass;
+  DoubleColumn m_old_mass;
 #endif
 #ifdef ESPRESSO_ELECTROSTATICS
-  ScalarColumn m_old_q;
+  DoubleColumn m_old_q;
 #endif
 #ifdef ESPRESSO_DIPOLES
-  ScalarColumn m_old_dipm;
+  DoubleColumn m_old_dipm;
 #endif
 #ifdef ESPRESSO_ROTATIONAL_INERTIA
-  Column m_old_rinertia;
+  Vector3dColumn m_old_rinertia;
 #endif
 #ifdef ESPRESSO_LB_ELECTROHYDRODYNAMICS
-  Column m_old_mu_E;
+  Vector3dColumn m_old_mu_E;
 #endif
 #ifdef ESPRESSO_DIPOLE_FIELD_TRACKING
-  Column m_old_dip_fld;
+  Vector3dColumn m_old_dip_fld;
 #endif
 #ifdef ESPRESSO_EXTERNAL_FORCES
-  Column m_old_ext_force;
+  Vector3dColumn m_old_ext_force;
 #ifdef ESPRESSO_ROTATION
-  Column m_old_ext_torque;
+  Vector3dColumn m_old_ext_torque;
 #endif
 #endif
 #ifdef ESPRESSO_THERMOSTAT_PER_PARTICLE
