@@ -151,8 +151,10 @@ void pack_cells(CommBuf &buf, std::span<Cell *const> cells,
 /**
  * @brief Unpack particle data from a communication buffer into cells.
  *
- * Handles GHOSTTRANS_PARTNUM (resizes ghost cells) and GHOSTTRANS_BONDS
- * (separate bond buffer) special cases.
+ * Handles GHOSTTRANS_PARTNUM and GHOSTTRANS_BONDS (separate bond buffer)
+ * special cases. GHOSTTRANS_PARTNUM stages default rows in the ghost cells
+ * and marks the store dirty; the next store rebuild commits them, and a data
+ * exchange needs the committed rows.
  *
  * @param buf        Buffer to unpack from.
  * @param cells      Destination particle lists.
@@ -191,7 +193,8 @@ void add_dip_fld(CommBuf &buf, std::span<Cell *const> cells);
 /**
  * @brief Copy particle data from src to dst applying a ghost shift.
  *
- * For GHOSTTRANS_PARTNUM, resizes dst to match src.
+ * For GHOSTTRANS_PARTNUM, stages as many default rows in dst as src holds,
+ * which the next store rebuild commits.
  * Otherwise serializes each particle from src and deserializes into dst,
  * applying the shift and folding the position. Bond data is copied directly.
  *

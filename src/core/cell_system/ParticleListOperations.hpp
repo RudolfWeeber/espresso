@@ -30,9 +30,9 @@
  * @brief Primitives for mutating the particle storage of cells.
  *
  * Every insertion, removal, or move of a particle in cell storage (including
- * ghost cells) must go through these functions. They only stage or mark rows;
- * the next store rebuild materializes the changes. The caller must mark the
- * store dirty (@ref CellStructure::mark_particle_store_dirty).
+ * ghost cells) must go through these functions. They only stage or mark rows
+ * and mark the cell's store dirty; the next store rebuild materializes the
+ * changes. The cell must be bound to its store (@ref Cell::set_store).
  */
 namespace CellParticleStorage {
 
@@ -45,6 +45,7 @@ namespace CellParticleStorage {
 inline void insert_staged_row(Cell &cell, ParticleStore &source_store,
                               int const source_row) {
   cell.staged().push_back(StagedParticle{&source_store, source_row});
+  cell.store().mark_dirty();
 }
 
 /**
@@ -57,12 +58,14 @@ inline void insert_staged_row(Cell &cell, ParticleStore &source_store,
 inline void drop_row(Cell &cell, std::size_t index) {
   assert(index < cell.count());
   cell.store().mark_pending_removal(static_cast<int>(cell.offset() + index));
+  cell.store().mark_dirty();
 }
 
 /** @brief Remove all committed rows and staged particles from a cell. */
 inline void clear_particles(Cell &cell) {
   cell.set_range(0u, 0u);
   cell.staged().clear();
+  cell.store().mark_dirty();
 }
 
 /**
@@ -76,6 +79,7 @@ inline void resize_ghost_storage(Cell &cell, std::size_t count) {
   auto &staged = cell.staged();
   staged.clear();
   staged.resize(count); // default StagedParticle: source_store == nullptr
+  cell.store().mark_dirty();
 }
 
 } // namespace CellParticleStorage

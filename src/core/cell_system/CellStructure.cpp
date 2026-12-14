@@ -518,14 +518,6 @@ void CellStructure::ensure_particle_store_synchronized() {
   if (not m_particle_store.is_dirty()) {
     return;
   }
-  auto wire_stores = [this](std::span<Cell *const> cells) {
-    for (auto *cell : cells) {
-      cell->set_store(m_particle_store);
-    }
-  };
-  wire_stores(decomposition().local_cells());
-  wire_stores(decomposition().ghost_cells());
-
   // rows() excludes pending-removed rows.
   auto cell_count = [](Cell const *cell) {
     return cell->rows().size() + cell->staged().size();
@@ -836,7 +828,6 @@ void CellStructure::remove_particle(int id) {
   };
 
   for (auto cell : decomposition().local_cells()) {
-    cell->set_store(m_particle_store);
     // drop_row marks the row pending-removed until the next rebuild.
     auto const offset = cell->offset();
     auto const count = cell->count();
@@ -857,16 +848,13 @@ void CellStructure::remove_particle(int id) {
   if (id >= 0 and static_cast<unsigned int>(id) < m_id_to_store_row.size()) {
     m_id_to_store_row[static_cast<unsigned int>(id)] = no_store_row;
   }
-  mark_particle_store_dirty();
 }
 
 std::optional<Particle> CellStructure::add_local_particle(Particle &&p) {
   auto const sort_cell = particle_to_cell(p);
   if (sort_cell) {
-    sort_cell->set_store(m_particle_store);
     auto const id = p.id();
     append_staged_particle(*sort_cell, std::move(p));
-    mark_particle_store_dirty();
     ensure_particle_store_synchronized();
     return get_local_particle(id);
   }
@@ -879,7 +867,6 @@ std::optional<Particle> CellStructure::add_particle(Particle &&p) {
   /* There is always at least one cell, so if the particle
    * does not belong to a cell on this node we can put it there. */
   auto cell = sort_cell ? sort_cell : decomposition().local_cells()[0];
-  cell->set_store(m_particle_store);
 
   /* If the particle isn't local a global resort may be
    * needed, otherwise a local resort if sufficient. */
@@ -887,7 +874,6 @@ std::optional<Particle> CellStructure::add_particle(Particle &&p) {
 
   auto const id = p.id();
   append_staged_particle(*cell, std::move(p));
-  mark_particle_store_dirty();
   ensure_particle_store_synchronized();
   return get_local_particle(id);
 }
@@ -935,8 +921,6 @@ void CellStructure::remove_all_particles() {
 
   clear_particle_index();
   clear_bond_properties();
-  // The store still holds the rows until the next rebuild.
-  mark_particle_store_dirty();
   clear_particle_node();
   get_system().on_particle_change();
 }
@@ -975,8 +959,6 @@ void CellStructure::ghosts_count() {
       *decomposition().halo_plan(), *get_system().box_geo, GHOSTTRANS_PARTNUM,
       {GhostComm::Direction::Push, GhostComm::Combine::Overwrite},
       m_ghost_buffers);
-  // PARTNUM staged new ghost rows.
-  mark_particle_store_dirty();
 }
 
 void CellStructure::ghosts_update(unsigned data_parts) {
@@ -1084,19 +1066,11 @@ void CellStructure::resort_particles(bool global_flag, bool commit) {
   // Drop all ghosts, otherwise the index rebuild would resurrect the ids of
   // removed particles. The next ghosts_count re-creates them.
   for (auto *cell : m_decomposition->ghost_cells()) {
-    cell->set_store(m_particle_store);
     CellParticleStorage::resize_ghost_storage(*cell, 0ul);
   }
 
-  for (auto *cell : m_decomposition->local_cells()) {
-    cell->set_store(m_particle_store);
-  }
-  for (auto *cell : m_decomposition->ghost_cells()) {
-    cell->set_store(m_particle_store);
-  }
-
-  // Mark dirty before the resort: HybridDecomposition runs ghost updates
-  // inside it, which must see the dirty flag.
+  // The particle index is empty, so the next commit must rebuild it even if
+  // no particle moves.
   mark_particle_store_dirty();
   m_decomposition->resort(global_flag, make_migration_staging());
 

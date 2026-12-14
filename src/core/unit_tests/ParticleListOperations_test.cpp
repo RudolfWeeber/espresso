@@ -100,9 +100,12 @@ BOOST_AUTO_TEST_CASE(insert_staged_row_stages_a_row_reference) {
   SourceStore src{1u};
   auto const row = src.make_source_row(7);
 
+  ParticleStore store{};
   Cell cell;
+  cell.set_store(store);
   CellParticleStorage::insert_staged_row(cell, src.store, row);
   // Not committed yet: no rows, one staged entry referencing the source row.
+  BOOST_CHECK(store.is_dirty());
   BOOST_CHECK_EQUAL(cell.rows().size(), 0ul);
   BOOST_REQUIRE_EQUAL(cell.staged().size(), 1ul);
   BOOST_CHECK(cell.staged()[0].source_store == &src.store);
@@ -115,6 +118,7 @@ BOOST_AUTO_TEST_CASE(drop_row_marks_pending_and_preserves_order) {
   SourceStore src{3u};
   ParticleStore store{};
   Cell cell;
+  cell.set_store(store);
   CellParticleStorage::insert_staged_row(cell, src.store,
                                          src.make_source_row(1));
   CellParticleStorage::insert_staged_row(cell, src.store,
@@ -128,7 +132,9 @@ BOOST_AUTO_TEST_CASE(drop_row_marks_pending_and_preserves_order) {
   BOOST_REQUIRE_EQUAL(store.id(2), 3);
 
   // Drop the first range position (row 0, id 1); rows 1, 2 (ids 2, 3) remain.
+  BOOST_REQUIRE(not store.is_dirty());
   CellParticleStorage::drop_row(cell, 0u);
+  BOOST_CHECK(store.is_dirty());
   BOOST_CHECK_EQUAL(cell.rows().size(), 2ul);
   BOOST_CHECK(store.is_pending_removal(0));
   std::vector<int> ids;
@@ -143,6 +149,7 @@ BOOST_AUTO_TEST_CASE(drop_row_on_single_element_empties_range) {
   SourceStore src{1u};
   ParticleStore store{};
   Cell cell;
+  cell.set_store(store);
   CellParticleStorage::insert_staged_row(cell, src.store,
                                          src.make_source_row(42));
   commit(cell, store);
@@ -157,22 +164,31 @@ BOOST_AUTO_TEST_CASE(clear_particles_empties_rows_and_staging) {
   SourceStore src{2u};
   ParticleStore store{};
   Cell cell;
+  cell.set_store(store);
   CellParticleStorage::insert_staged_row(cell, src.store,
                                          src.make_source_row(1));
   commit(cell, store);
   CellParticleStorage::insert_staged_row(cell, src.store,
                                          src.make_source_row(2)); // staged
   CellParticleStorage::clear_particles(cell);
+  BOOST_CHECK(store.is_dirty());
   BOOST_CHECK_EQUAL(cell.rows().size(), 0ul);
   BOOST_CHECK_EQUAL(cell.staged().size(), 0ul);
 }
 
 BOOST_AUTO_TEST_CASE(resize_ghost_storage_stages_ghosts) {
   SourceStore src{1u};
+  ParticleStore store{};
   Cell cell;
+  cell.set_store(store);
   CellParticleStorage::insert_staged_row(cell, src.store,
                                          src.make_source_row(1));
+  // An empty rebuild leaves the store clean.
+  store.mark_dirty();
+  store.allocate_rows(0u, 0u);
+  BOOST_REQUIRE(not store.is_dirty());
   CellParticleStorage::resize_ghost_storage(cell, 3ul);
+  BOOST_CHECK(store.is_dirty());
   // Stages exactly `count` fresh-default ghost entries, dropping any prior
   // content.
   BOOST_CHECK_EQUAL(cell.rows().size(), 0ul);
@@ -185,7 +201,9 @@ BOOST_AUTO_TEST_CASE(resize_ghost_storage_stages_ghosts) {
 
 BOOST_AUTO_TEST_CASE(resize_ghost_storage_shrinks) {
   SourceStore src{3u};
+  ParticleStore store{};
   Cell cell;
+  cell.set_store(store);
   CellParticleStorage::insert_staged_row(cell, src.store,
                                          src.make_source_row(1));
   CellParticleStorage::insert_staged_row(cell, src.store,

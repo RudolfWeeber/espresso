@@ -889,7 +889,6 @@ private:
     clear_staging_store();
     std::vector<int> retained_staging_rows;
     for (auto *cell : m_decomposition->local_cells()) {
-      cell->set_store(m_particle_store);
       for (int const live_row : cell->rows()) {
         retained_staging_rows.push_back(stage_row(live_row));
       }
@@ -898,8 +897,9 @@ private:
     /* Swap in new cell system */
     std::swap(m_decomposition, decomposition);
 
-    /* Stage the particles into their new cells and commit them in a single
-     * rebuild (add_particle commits per call). */
+    /* Bind the new cells to the store once. Stage the particles into their
+     * new cells and commit them in a single rebuild (add_particle commits
+     * per call). */
     for (auto *cell : m_decomposition->local_cells()) {
       cell->set_store(m_particle_store);
     }
@@ -1059,11 +1059,7 @@ public:
     staging.reserve_rows = [this](int count) {
       return reserve_staging_rows(count);
     };
-    // The ghost resize does not mark the store dirty, so force the rebuild.
-    staging.commit = [this]() {
-      mark_particle_store_dirty();
-      ensure_particle_store_synchronized();
-    };
+    staging.commit = [this]() { ensure_particle_store_synchronized(); };
     return staging;
   }
 
