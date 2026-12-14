@@ -144,11 +144,11 @@ GhostComm::HaloPlan HybridDecomposition::make_halo_plan() {
   return plan;
 }
 
-void HybridDecomposition::resort(bool global,
-                                 std::vector<ParticleChange> &diff) {
+void HybridDecomposition::resort(bool global, MigrationStaging const &staging) {
   /* Check for n_square type particles in regular decomposition */
-  assert(m_migration_staging && "migration staging store not installed");
-  auto &staging = *m_migration_staging.store;
+  assert(staging);
+  assert(staging.commit);
+  auto &staging_store = *staging.store;
   for (auto &cell_rd : m_regular_decomposition.local_cells()) {
     auto &store = cell_rd->store();
     // drop_row keeps the row in place: advance unconditionally.
@@ -167,16 +167,13 @@ void HybridDecomposition::resort(bool global,
       }
 
       /* else remove from current cell ... */
-      auto const staging_row = m_migration_staging.stage_row(live_row);
+      auto const staging_row = staging.stage_row(live_row);
       CellParticleStorage::drop_row(*cell_rd, index);
-      diff.emplace_back(ModifiedList{*cell_rd});
-      diff.emplace_back(RemovedParticle{staging.id(staging_row)});
 
       /* ... and insert into a n_square cell */
       auto const first_local_cell = m_n_square.get_local_cells()[0];
-      CellParticleStorage::insert_staged_row(*first_local_cell, staging,
+      CellParticleStorage::insert_staged_row(*first_local_cell, staging_store,
                                              staging_row);
-      diff.emplace_back(ModifiedList{*first_local_cell});
     }
 
     /* Now check for regular decomposition type particles in n_square */
@@ -199,52 +196,42 @@ void HybridDecomposition::resort(bool global,
         }
 
         /* else remove from current cell ... */
-        auto const staging_row = m_migration_staging.stage_row(live_row);
+        auto const staging_row = staging.stage_row(live_row);
         CellParticleStorage::drop_row(*cell_ns, index);
-        diff.emplace_back(ModifiedList{*cell_ns});
-        diff.emplace_back(RemovedParticle{staging.id(staging_row)});
 
         /* ... and insert in regular decomposition */
         auto const target_cell =
-            particle_to_cell(staging.make_view(staging_row));
+            particle_to_cell(staging_store.make_view(staging_row));
         /* if particle belongs to this node insert it into correct cell */
         if (target_cell != nullptr) {
-          CellParticleStorage::insert_staged_row(*target_cell, staging,
+          CellParticleStorage::insert_staged_row(*target_cell, staging_store,
                                                  staging_row);
-          diff.emplace_back(ModifiedList{*target_cell});
         }
         /* otherwise just put into regular decomposition */
         else {
           auto first_local_cell = m_regular_decomposition.get_local_cells()[0];
-          CellParticleStorage::insert_staged_row(*first_local_cell, staging,
-                                                 staging_row);
-          diff.emplace_back(ModifiedList{*first_local_cell});
+          CellParticleStorage::insert_staged_row(*first_local_cell,
+                                                 staging_store, staging_row);
         }
       }
     }
   }
 
   /* Commit the moved particles, so that the child resorts see them. */
-  if (m_commit_store) {
-    m_commit_store();
-  }
+  staging.commit();
 
   /* now resort into correct cells within the respective decompositions */
-  m_regular_decomposition.resort(global, diff);
-  m_n_square.resort(global, diff);
+  m_regular_decomposition.resort(global, staging);
+  m_n_square.resort(global, staging);
 
   /* The ghost communications below need committed rows. */
-  if (m_commit_store) {
-    m_commit_store();
-  }
+  staging.commit();
 
   GhostComm::halo_exchange(
       m_halo_plan, m_box, GHOSTTRANS_PARTNUM,
       {GhostComm::Direction::Push, GhostComm::Combine::Overwrite});
   /* Commit the staged ghosts before the data transfer. */
-  if (m_commit_store) {
-    m_commit_store();
-  }
+  staging.commit();
   GhostComm::halo_exchange(
       m_halo_plan, m_box, map_data_parts(m_get_global_ghost_flags()),
       {GhostComm::Direction::Push, GhostComm::Combine::Overwrite});

@@ -94,17 +94,16 @@ int RegularDecomposition::position_to_cell_index(
   return get_linear_index(cpos, ghost_cell_grid);
 }
 
-void RegularDecomposition::move_if_local(
-    std::vector<int> &src, std::vector<int> &rest,
-    std::vector<ParticleChange> &modified_cells) {
-  auto &staging = *m_migration_staging.store;
+void RegularDecomposition::move_if_local(std::vector<int> &src,
+                                         std::vector<int> &rest,
+                                         ParticleStore &staging_store) {
   for (auto const staging_row : src) {
-    auto target_cell = position_to_cell(staging.position_value(staging_row));
+    auto target_cell =
+        position_to_cell(staging_store.position_value(staging_row));
 
     if (target_cell) {
-      CellParticleStorage::insert_staged_row(*target_cell, staging,
+      CellParticleStorage::insert_staged_row(*target_cell, staging_store,
                                              staging_row);
-      modified_cells.emplace_back(ModifiedList{*target_cell});
     } else {
       rest.push_back(staging_row);
     }
@@ -113,11 +112,9 @@ void RegularDecomposition::move_if_local(
   src.clear();
 }
 
-void RegularDecomposition::move_left_or_right(std::vector<int> &src,
-                                              std::vector<int> &left,
-                                              std::vector<int> &right,
-                                              int dir) const {
-  auto const &staging = *m_migration_staging.store;
+void RegularDecomposition::move_left_or_right(
+    std::vector<int> &src, std::vector<int> &left, std::vector<int> &right,
+    int dir, ParticleStore const &staging_store) const {
   auto const is_open_boundary_left = m_local_box.boundary()[2 * dir] != 0;
   auto const is_open_boundary_right = m_local_box.boundary()[2 * dir + 1] != 0;
   auto const can_move_left = m_box.periodic(dir) or not is_open_boundary_left;
@@ -126,7 +123,7 @@ void RegularDecomposition::move_left_or_right(std::vector<int> &src,
   auto const my_right = m_local_box.my_right()[dir];
   auto keep = src.begin();
   for (auto const staging_row : src) {
-    auto const pos = staging.position_value(staging_row)[dir];
+    auto const pos = staging_store.position_value(staging_row)[dir];
     if (m_box.get_mi_coord(pos, my_right, dir) >= 0. and can_move_right) {
       right.push_back(staging_row);
     } else if (m_box.get_mi_coord(pos, my_left, dir) < 0. and can_move_left) {
@@ -139,11 +136,10 @@ void RegularDecomposition::move_left_or_right(std::vector<int> &src,
   src.erase(keep, src.end());
 }
 
-void RegularDecomposition::exchange_neighbors(
-    std::vector<int> &displaced_rows,
-    std::vector<ParticleChange> &modified_cells) {
+void RegularDecomposition::exchange_neighbors(std::vector<int> &displaced_rows,
+                                              MigrationStaging const &staging) {
   auto const node_neighbors = Utils::Mpi::cart_neighbors<3>(m_comm);
-  auto &staging = *m_migration_staging.store;
+  auto &staging_store = *staging.store;
   // Static to reuse the buffer capacity across resorts.
   static std::vector<int> send_rows_l, send_rows_r, recv_rows;
   static std::vector<char> send_buf_l, send_buf_r, recv_buf_l, recv_buf_r;
@@ -154,9 +150,8 @@ void RegularDecomposition::exchange_neighbors(
     if (count == 0u) {
       return;
     }
-    auto const first_row =
-        m_migration_staging.reserve_rows(static_cast<int>(count));
-    MigrationPack::unpack_rows(staging, first_row, buffer);
+    auto const first_row = staging.reserve_rows(static_cast<int>(count));
+    MigrationPack::unpack_rows(staging_store, first_row, buffer);
     for (int k = 0; k < static_cast<int>(count); ++k) {
       recv_rows.push_back(first_row + k);
     }
@@ -173,8 +168,9 @@ void RegularDecomposition::exchange_neighbors(
     send_rows_r.clear();
     recv_rows.clear();
     if (Utils::Mpi::cart_get<3>(m_comm).dims[dir] == 2) {
-      move_left_or_right(displaced_rows, send_rows_l, send_rows_l, dir);
-      MigrationPack::pack_rows(staging, send_rows_l, send_buf_l);
+      move_left_or_right(displaced_rows, send_rows_l, send_rows_l, dir,
+                         staging_store);
+      MigrationPack::pack_rows(staging_store, send_rows_l, send_buf_l);
 
       Utils::Mpi::sendrecv(m_comm, node_neighbors[2 * dir], 0, send_buf_l,
                            node_neighbors[2 * dir], 0, recv_buf_l);
@@ -185,9 +181,10 @@ void RegularDecomposition::exchange_neighbors(
       using boost::mpi::request;
       using Utils::Mpi::isendrecv;
 
-      move_left_or_right(displaced_rows, send_rows_l, send_rows_r, dir);
-      MigrationPack::pack_rows(staging, send_rows_l, send_buf_l);
-      MigrationPack::pack_rows(staging, send_rows_r, send_buf_r);
+      move_left_or_right(displaced_rows, send_rows_l, send_rows_r, dir,
+                         staging_store);
+      MigrationPack::pack_rows(staging_store, send_rows_l, send_buf_l);
+      MigrationPack::pack_rows(staging_store, send_rows_r, send_buf_r);
 
       auto req_l = isendrecv(m_comm, node_neighbors[2 * dir], 0, send_buf_l,
                              node_neighbors[2 * dir], 0, recv_buf_l);
@@ -203,7 +200,7 @@ void RegularDecomposition::exchange_neighbors(
       recv_buf_r.clear();
     }
 
-    move_if_local(recv_rows, displaced_rows, modified_cells);
+    move_if_local(recv_rows, displaced_rows, staging_store);
   }
 }
 
@@ -221,11 +218,11 @@ static void fold_and_reset(Particle &p, BoxGeometry const &box_geo) {
 }
 
 void RegularDecomposition::resort(bool global,
-                                  std::vector<ParticleChange> &diff) {
+                                  MigrationStaging const &staging) {
   // Moved particles are copied into staging rows, which must stay valid until
   // CellStructure commits them. Do not clear the staging store here.
-  assert(m_migration_staging && "migration staging store not installed");
-  auto &staging = *m_migration_staging.store;
+  assert(staging);
+  auto &staging_store = *staging.store;
   std::vector<int> displaced_rows;
 
   for (auto &c : local_cells()) {
@@ -252,19 +249,15 @@ void RegularDecomposition::resort(bool global,
 
       /* Particle is not local */
       if (target_cell == nullptr) {
-        diff.emplace_back(RemovedParticle{view.id()});
-        displaced_rows.push_back(m_migration_staging.stage_row(live_row));
+        displaced_rows.push_back(staging.stage_row(live_row));
         CellParticleStorage::drop_row(*c, index);
-        diff.emplace_back(ModifiedList{*c});
       }
       /* Particle belongs on this node but is in the wrong cell. */
       else {
-        auto const staging_row = m_migration_staging.stage_row(live_row);
+        auto const staging_row = staging.stage_row(live_row);
         CellParticleStorage::drop_row(*c, index);
-        diff.emplace_back(ModifiedList{*c});
-        CellParticleStorage::insert_staged_row(*target_cell, staging,
+        CellParticleStorage::insert_staged_row(*target_cell, staging_store,
                                                staging_row);
-        diff.emplace_back(ModifiedList{*target_cell});
       }
     }
   }
@@ -276,7 +269,7 @@ void RegularDecomposition::resort(bool global,
      * no action should be taken. */
     int rounds_left = grid[0] + grid[1] + grid[2] - 3;
     for (; rounds_left > 0; rounds_left--) {
-      exchange_neighbors(displaced_rows, diff);
+      exchange_neighbors(displaced_rows, staging);
 
       auto left_over = boost::mpi::all_reduce(m_comm, displaced_rows.size(),
                                               std::plus<std::size_t>());
@@ -286,18 +279,18 @@ void RegularDecomposition::resort(bool global,
       }
     }
   } else {
-    exchange_neighbors(displaced_rows, diff);
+    exchange_neighbors(displaced_rows, staging);
   }
 
   if (not displaced_rows.empty()) {
     auto sort_cell = local_cells()[0];
 
     for (auto const staging_row : displaced_rows) {
-      runtimeErrorMsg() << "Particle " << staging.id(staging_row) << " moved "
-                        << "more than one local box length in one timestep";
-      CellParticleStorage::insert_staged_row(*sort_cell, staging, staging_row);
-
-      diff.emplace_back(ModifiedList{*sort_cell});
+      runtimeErrorMsg() << "Particle " << staging_store.id(staging_row)
+                        << " moved more than one local box length in one "
+                           "timestep";
+      CellParticleStorage::insert_staged_row(*sort_cell, staging_store,
+                                             staging_row);
     }
   }
 }

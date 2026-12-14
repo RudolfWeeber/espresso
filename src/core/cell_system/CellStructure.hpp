@@ -1059,6 +1059,11 @@ public:
     staging.reserve_rows = [this](int count) {
       return reserve_staging_rows(count);
     };
+    // The ghost resize does not mark the store dirty, so force the rebuild.
+    staging.commit = [this]() {
+      mark_particle_store_dirty();
+      ensure_particle_store_synchronized();
+    };
     return staging;
   }
 

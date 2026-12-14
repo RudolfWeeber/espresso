@@ -75,7 +75,6 @@
 #include <string>
 #include <unordered_set>
 #include <utility>
-#include <variant>
 #include <vector>
 
 CellStructure::~CellStructure() {
@@ -1089,8 +1088,6 @@ void CellStructure::resort_particles(bool global_flag, bool commit) {
     CellParticleStorage::resize_ghost_storage(*cell, 0ul);
   }
 
-  std::vector<ParticleChange> diff;
-
   for (auto *cell : m_decomposition->local_cells()) {
     cell->set_store(m_particle_store);
   }
@@ -1101,8 +1098,7 @@ void CellStructure::resort_particles(bool global_flag, bool commit) {
   // Mark dirty before the resort: HybridDecomposition runs ghost updates
   // inside it, which must see the dirty flag.
   mark_particle_store_dirty();
-  m_decomposition->resort(global_flag, diff);
-  static_cast<void>(diff);
+  m_decomposition->resort(global_flag, make_migration_staging());
 
   if (commit) {
     ensure_particle_store_synchronized();
@@ -1132,7 +1128,6 @@ void CellStructure::set_atom_decomposition() {
   auto &local_geo = *system.local_geo;
   auto const &box_geo = *system.box_geo;
   auto atom = std::make_unique<AtomDecomposition>(::comm_cart, box_geo);
-  atom->set_migration_staging(make_migration_staging());
   set_particle_decomposition(std::move(atom));
   m_type = CellStructureType::NSQUARE;
   local_geo.set_cell_structure_type(m_type);
@@ -1146,7 +1141,6 @@ void CellStructure::set_regular_decomposition(
   auto const &box_geo = *system.box_geo;
   auto regular = std::make_unique<RegularDecomposition>(
       ::comm_cart, range, box_geo, local_geo, fully_connected_boundary);
-  regular->set_migration_staging(make_migration_staging());
   set_particle_decomposition(std::move(regular));
   m_type = CellStructureType::REGULAR;
   local_geo.set_cell_structure_type(m_type);
@@ -1162,12 +1156,6 @@ void CellStructure::set_hybrid_decomposition(double cutoff_regular,
       ::comm_cart, cutoff_regular, m_verlet_skin,
       [&system]() { return system.get_global_ghost_flags(); }, box_geo,
       local_geo, n_square_types);
-  // The ghost resize does not mark the store dirty, so force the rebuild.
-  hybrid->set_commit_store([this]() {
-    mark_particle_store_dirty();
-    ensure_particle_store_synchronized();
-  });
-  hybrid->set_migration_staging(make_migration_staging());
   set_particle_decomposition(std::move(hybrid));
   m_type = CellStructureType::HYBRID;
   local_geo.set_cell_structure_type(m_type);

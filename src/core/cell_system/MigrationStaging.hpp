@@ -21,8 +21,8 @@
 
 /**
  * @file
- * @brief Handle a @ref ParticleDecomposition uses to stage migrating
- * particles in the staging store of @ref CellStructure.
+ * @brief Handle a @ref ParticleDecomposition::resort uses to stage
+ * migrating particles in the staging store of @ref CellStructure.
  *
  * Outgoing particles are copied into staging rows and packed per direction;
  * received particles are unpacked into reserved staging rows and staged into
@@ -40,6 +40,8 @@ struct MigrationStaging {
   std::function<int(int live_row)> stage_row;
   /** Reserve @p count fresh staging rows; returns the first reserved index. */
   std::function<int(int count)> reserve_rows;
+  /** Commit the staged rows into the live store. */
+  std::function<void()> commit;
 
   explicit operator bool() const { return store != nullptr; }
 };

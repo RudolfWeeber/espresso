@@ -21,6 +21,7 @@
 
 #include "cell_system/Cell.hpp"
 #include "cell_system/CellRows.hpp"
+#include "cell_system/MigrationStaging.hpp"
 
 #include "BoxGeometry.hpp"
 #include "ghosts/HaloPlan.hpp"
@@ -29,37 +30,16 @@
 
 #include <optional>
 #include <span>
-#include <variant>
 #include <vector>
-
-struct RemovedParticle {
-  int id;
-};
-
-/** @brief A cell whose row content changed during a resort.
- *  A cell's content is a @c (offset, count) store-row range (@ref CellRowSpan),
- *  so a modified cell is identified by the @ref Cell itself. The particle index
- *  is rebuilt wholesale from the store after a resort
- *  (@ref CellStructure::ensure_particle_store_synchronized); this record is
- *  retained for the "cells touched" bookkeeping contract (its field has no
- *  reader). */
-struct ModifiedList {
-  Cell &cell;
-};
-
-/**
- * @brief Change of Particle Address.
- */
-using ParticleChange = std::variant<RemovedParticle, ModifiedList>;
 
 /**
  * @brief A distributed particle decomposition.
  *
  * An implementation of this class organizes particles into cells.
- * It owns the particles, and provides a way of restoring the order
- * when it is disturbed, and provides a description of the neighborhood
- * relations between the cells, by which pair interactions with particles
- * near-by can be calculated. Related to this it provides descriptions
+ * Its cells hold row ranges of the particle store. It provides a way of
+ * restoring the order when it is disturbed, and provides a description of the
+ * neighborhood relations between the cells, by which pair interactions with
+ * particles near-by can be calculated. Related to this it provides descriptions
  * of the ghost communications by which particles can be synchronized that
  * are not owned locally, but interact with local particles.
  */
@@ -68,18 +48,18 @@ public:
   /**
    * @brief Resort particles.
    *
-   * After calling this function, every particle is in its home cell.
-   * The output parameter is filled with the changes to the local
-   * particle content, which allows e.g. to keep particles indices
-   * in an efficient way.
+   * After calling this function, every particle is staged into its home
+   * cell. Particles that leave their cell are copied into staging rows and
+   * their old rows are marked pending-removed; the next store rebuild
+   * commits the changes.
    *
    * This is a collective call.
    *
    * @param[in] global_flag Expect particles to be displaced by more than a
    * local box size.
-   * @param[out] diff Cells that have been touched.
+   * @param[in] staging Staging store for the moved particles.
    */
-  virtual void resort(bool global_flag, std::vector<ParticleChange> &diff) = 0;
+  virtual void resort(bool global_flag, MigrationStaging const &staging) = 0;
 
   /**
    * @brief Topology-agnostic halo-exchange plan.

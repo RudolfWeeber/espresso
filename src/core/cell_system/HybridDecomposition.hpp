@@ -76,13 +76,6 @@ class HybridDecomposition : public ParticleDecomposition {
 
   std::function<bool()> m_get_global_ghost_flags;
 
-  /** Commits the staged particles; the ghost communications in @ref resort
-   *  need committed rows. */
-  std::function<void()> m_commit_store;
-
-  /** Migration staging handle, shared with the child decompositions. */
-  MigrationStaging m_migration_staging;
-
   bool is_n_square_type(int type_id) const {
     return m_n_square_types.contains(type_id);
   }
@@ -93,25 +86,19 @@ public:
                       BoxGeometry const &box_geo, LocalBox const &local_box,
                       std::set<int> n_square_types);
 
-  /** @brief Set the store-commit callback; see @c m_commit_store. */
-  void set_commit_store(std::function<void()> commit) {
-    m_commit_store = std::move(commit);
-  }
-
-  /** @brief Set the migration staging handle here and in the children. */
-  void set_migration_staging(MigrationStaging staging) {
-    m_regular_decomposition.set_migration_staging(staging);
-    m_n_square.set_migration_staging(staging);
-    m_migration_staging = std::move(staging);
-  }
-
   auto get_cell_grid() const { return m_regular_decomposition.cell_grid; }
 
   auto get_cell_size() const { return m_regular_decomposition.cell_size; }
 
   auto get_n_square_types() const { return m_n_square_types; }
 
-  void resort(bool global, std::vector<ParticleChange> &diff) override;
+  /**
+   * @copydoc ParticleDecomposition::resort
+   *
+   * Commits the staged rows between the steps, since the child resorts and
+   * the ghost communications need committed rows.
+   */
+  void resort(bool global, MigrationStaging const &staging) override;
 
   auto get_cutoff_regular() const { return m_cutoff_regular; }
 

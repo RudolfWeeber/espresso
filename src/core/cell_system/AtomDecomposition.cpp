@@ -107,7 +107,7 @@ void AtomDecomposition::mark_cells() {
 }
 
 void AtomDecomposition::resort(bool global_flag,
-                               std::vector<ParticleChange> &diff) {
+                               MigrationStaging const &staging) {
   auto &store = local().store();
   for (auto &p : local().particles()) {
     Utils::Vector3d position = p.pos();
@@ -124,8 +124,8 @@ void AtomDecomposition::resort(bool global_flag,
     return;
   }
 
-  assert(m_migration_staging && "migration staging store not installed");
-  auto &staging = *m_migration_staging.store;
+  assert(staging);
+  auto &staging_store = *staging.store;
 
   /* Sort displaced particles by the node they belong to. drop_row keeps the
    * row in place, so the raw index advances unconditionally. */
@@ -141,9 +141,7 @@ void AtomDecomposition::resort(bool global_flag,
     auto const id = store.id(live_row);
     auto const target_node = id_to_rank(id);
     if (target_node != m_comm.rank()) {
-      diff.emplace_back(RemovedParticle{id});
-      send_rows.at(target_node)
-          .push_back(m_migration_staging.stage_row(live_row));
+      send_rows.at(target_node).push_back(staging.stage_row(live_row));
       CellParticleStorage::drop_row(local(), index);
     }
   }
@@ -151,13 +149,12 @@ void AtomDecomposition::resort(bool global_flag,
   /* Exchange particles */
   std::vector<std::vector<char>> send_buf(m_comm.size());
   for (int n = 0; n < m_comm.size(); ++n) {
-    MigrationPack::pack_rows(staging, send_rows[static_cast<std::size_t>(n)],
+    MigrationPack::pack_rows(staging_store,
+                             send_rows[static_cast<std::size_t>(n)],
                              send_buf[static_cast<std::size_t>(n)]);
   }
   std::vector<std::vector<char>> recv_buf(m_comm.size());
   boost::mpi::all_to_all(m_comm, send_buf, recv_buf);
-
-  diff.emplace_back(ModifiedList{local()});
 
   /* Add new particles belonging to this node. The staging rows must stay
    * valid until CellStructure commits them. */
@@ -166,11 +163,11 @@ void AtomDecomposition::resort(bool global_flag,
     if (count == 0u) {
       continue;
     }
-    auto const first_row =
-        m_migration_staging.reserve_rows(static_cast<int>(count));
-    MigrationPack::unpack_rows(staging, first_row, buffer);
+    auto const first_row = staging.reserve_rows(static_cast<int>(count));
+    MigrationPack::unpack_rows(staging_store, first_row, buffer);
     for (int k = 0; k < static_cast<int>(count); ++k) {
-      CellParticleStorage::insert_staged_row(local(), staging, first_row + k);
+      CellParticleStorage::insert_staged_row(local(), staging_store,
+                                             first_row + k);
     }
   }
 }

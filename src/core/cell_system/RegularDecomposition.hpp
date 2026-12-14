@@ -98,11 +98,6 @@ public:
                        BoxGeometry const &box_geo, LocalBox const &local_geo,
                        std::optional<std::pair<int, int>> fully_connected);
 
-  /** @brief Set the migration staging handle. */
-  void set_migration_staging(MigrationStaging staging) {
-    m_migration_staging = std::move(staging);
-  }
-
   GhostComm::HaloPlan const *halo_plan() const override { return &m_halo_plan; }
 
   std::span<Cell *const> local_cells() const override { return m_local_cells; }
@@ -120,7 +115,7 @@ public:
     return position_to_cell(p.pos());
   }
 
-  void resort(bool global, std::vector<ParticleChange> &diff) override;
+  void resort(bool global, MigrationStaging const &staging) override;
   Utils::Vector3d max_cutoff() const override;
   Utils::Vector3d max_range() const override;
 
@@ -163,10 +158,10 @@ private:
    *
    * @param src Staging-row indices of received particles.
    * @param rest Output list for left-over staging rows.
-   * @param modified_cells Local cells that were touched.
+   * @param staging_store Store the staging rows index into.
    */
   void move_if_local(std::vector<int> &src, std::vector<int> &rest,
-                     std::vector<ParticleChange> &modified_cells);
+                     ParticleStore &staging_store);
 
   /**
    * @brief Split staging-row indices by direction.
@@ -180,18 +175,20 @@ private:
    * @param left Rows that should go to the left neighbor.
    * @param right Rows that should go to the right neighbor.
    * @param dir Direction to consider.
+   * @param staging_store Store the staging rows index into.
    */
   void move_left_or_right(std::vector<int> &src, std::vector<int> &left,
-                          std::vector<int> &right, int dir) const;
+                          std::vector<int> &right, int dir,
+                          ParticleStore const &staging_store) const;
 
   /**
    * @brief One round of particle exchange with the next neighbors.
    *
    * @param[in,out] displaced_rows Staging-row indices of particles on the move.
-   * @param[out] modified_cells Cells that got touched.
+   * @param[in] staging Staging store for the received particles.
    */
   void exchange_neighbors(std::vector<int> &displaced_rows,
-                          std::vector<ParticleChange> &modified_cells);
+                          MigrationStaging const &staging);
 
   /**
    *  @brief Calculate cell grid dimensions, cell sizes and number of cells.
@@ -231,7 +228,4 @@ private:
    *  @c max_num_cells has to be larger than 27, e.g. one inner cell.
    */
   static constexpr int max_num_cells = 32768;
-
-  /** Migration staging handle. */
-  MigrationStaging m_migration_staging;
 };
