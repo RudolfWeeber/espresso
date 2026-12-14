@@ -50,8 +50,6 @@
 #include <cassert>
 #include <cmath>
 #include <cstddef>
-#include <cstdint>
-#include <cstring>
 #include <exception>
 #include <functional>
 #include <initializer_list>
@@ -152,12 +150,7 @@ void RegularDecomposition::exchange_neighbors(
 
   // Unpack a received buffer into new staging rows listed in `recv_rows`.
   auto unpack_received = [&](std::vector<char> const &buffer) {
-    if (buffer.empty()) {
-      return;
-    }
-    // Read the row count from the u64 header to reserve the rows first.
-    std::uint64_t count = 0u;
-    std::memcpy(&count, buffer.data(), sizeof(count));
+    auto const count = MigrationPack::row_count(buffer);
     if (count == 0u) {
       return;
     }

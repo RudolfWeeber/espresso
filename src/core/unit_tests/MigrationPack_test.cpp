@@ -66,6 +66,8 @@ BOOST_AUTO_TEST_CASE(pack_unpack_roundtrip_maximal) {
   std::array<int, n> const rows{0, 1, 2};
   std::vector<char> buffer;
   MigrationPack::pack_rows(source, rows, buffer);
+  BOOST_CHECK_EQUAL(MigrationPack::row_count(buffer), n);
+  BOOST_CHECK_EQUAL(MigrationPack::row_count(std::vector<char>{}), 0u);
 
   // The destination starts with 5 default rows; unpack overwrites the first n.
   auto dest = make_store(5u);

@@ -45,8 +45,6 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
-#include <cstdint>
-#include <cstring>
 #include <functional>
 #include <iterator>
 #include <memory>
@@ -164,11 +162,7 @@ Particle const *cache_fetched_particle(int p_id,
  *  each row by its particle id.
  */
 void cache_fetched_rows(std::vector<char> const &buffer) {
-  if (buffer.empty()) {
-    return;
-  }
-  std::uint64_t count = 0u;
-  std::memcpy(&count, buffer.data(), sizeof(count));
+  auto const count = MigrationPack::row_count(buffer);
   if (count == 0u) {
     return;
   }

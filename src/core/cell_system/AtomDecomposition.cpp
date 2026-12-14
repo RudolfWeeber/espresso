@@ -36,8 +36,6 @@
 
 #include <cassert>
 #include <cstddef>
-#include <cstdint>
-#include <cstring>
 #include <limits>
 #include <utility>
 #include <vector>
@@ -164,11 +162,7 @@ void AtomDecomposition::resort(bool global_flag,
   /* Add new particles belonging to this node. The staging rows must stay
    * valid until CellStructure commits them. */
   for (auto const &buffer : recv_buf) {
-    if (buffer.empty()) {
-      continue;
-    }
-    std::uint64_t count = 0u;
-    std::memcpy(&count, buffer.data(), sizeof(count));
+    auto const count = MigrationPack::row_count(buffer);
     if (count == 0u) {
       continue;
     }

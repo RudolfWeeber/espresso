@@ -59,6 +59,12 @@ void pack_rows(ParticleStore const &store, std::span<int const> rows,
                std::vector<char> &buffer);
 
 /**
+ * @brief Number of rows in a buffer produced by @ref pack_rows.
+ * An empty buffer holds no rows.
+ */
+std::size_t row_count(std::span<char const> buffer);
+
+/**
  * @brief Unpack a buffer produced by @ref pack_rows into consecutive rows
  * starting at @p first_row. The rows must already exist.
  * @return Number of rows unpacked.

@@ -478,11 +478,21 @@ void pack_rows(ParticleStore const &store, std::span<int const> rows,
   static_cast<void>(total);
 }
 
+std::size_t row_count(std::span<char const> const buffer) {
+  if (buffer.empty()) {
+    return 0u;
+  }
+  LengthType count = 0u;
+  assert(buffer.size() >= sizeof(count));
+  std::memcpy(&count, buffer.data(), sizeof(count));
+  return static_cast<std::size_t>(count);
+}
+
 std::size_t unpack_rows(ParticleStore &store, int const first_row,
                         std::vector<char> const &buffer) {
   ReadCursor cursor{buffer};
 
-  // Header: row count, also peeked by the receiver to reserve rows.
+  // Header: row count, also read by row_count().
   auto const count = static_cast<std::size_t>(cursor.get<LengthType>());
 
   for (std::size_t i = 0u; i < count; ++i) {
