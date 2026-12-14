@@ -24,7 +24,6 @@
 #include "config/config.hpp"
 
 #include "Particle.hpp"
-#include "particle_store/column_access.hpp"
 #include "random.hpp"
 #include "rotation.hpp"
 #include "thermostat.hpp"
@@ -102,104 +101,6 @@ friction_thermo_langevin_rotation(LangevinThermostat const &langevin,
   auto const noise = Random::noise_uniform<RNGSalt::LANGEVIN_ROT>(
       langevin.rng_counter(), langevin.rng_seed(), p.id());
   return -hadamard_product(pref_friction, p.omega()) +
-         hadamard_product(pref_noise, noise);
-}
-#endif // ESPRESSO_ROTATION
-
-// Overloads reading the store columns by row; same arithmetic as above.
-
-/** Langevin thermostat for particle translational velocities (column form). */
-template <class VelView, class IdView
-#ifdef ESPRESSO_THERMOSTAT_PER_PARTICLE
-          ,
-          class GammaView
-#endif
-#ifdef ESPRESSO_PARTICLE_ANISOTROPY
-          ,
-          class QuatView
-#endif
-          >
-ESPRESSO_ATTR_ALWAYS_INLINE inline Utils::Vector3d
-friction_thermo_langevin(LangevinThermostat const &langevin,
-                         VelView const &vel_view, IdView const &id_view,
-#ifdef ESPRESSO_THERMOSTAT_PER_PARTICLE
-                         GammaView const &gamma_view,
-#endif
-#ifdef ESPRESSO_PARTICLE_ANISOTROPY
-                         QuatView const &quat_view,
-#endif
-                         int const row, double time_step, double kT) {
-  using namespace Thermostat;
-#ifdef ESPRESSO_THERMOSTAT_PER_PARTICLE
-#ifdef ESPRESSO_PARTICLE_ANISOTROPY
-  ParticleStore::GammaValue const p_gamma = get_vector_at(gamma_view, row);
-#else
-  ParticleStore::GammaValue const p_gamma = gamma_view(row);
-#endif
-  auto const gamma = handle_particle_gamma(p_gamma, langevin.gamma);
-  auto const pref_friction = -gamma;
-  auto const pref_noise = LangevinThermostat::sigma(kT, time_step, gamma);
-#else
-  auto const pref_friction = langevin.pref_friction;
-  auto const pref_noise = langevin.pref_noise;
-#endif // ESPRESSO_THERMOSTAT_PER_PARTICLE
-
-  auto const noise = Random::noise_uniform<RNGSalt::LANGEVIN>(
-      langevin.rng_counter(), langevin.rng_seed(), id_view(row));
-  auto const v = get_vector_at(vel_view, row);
-#ifdef ESPRESSO_PARTICLE_ANISOTROPY
-  auto const aniso_flag = (pref_friction[0] != pref_friction[1]) ||
-                          (pref_friction[1] != pref_friction[2]);
-  if (aniso_flag) {
-    auto const O = rotation_matrix(get_quaternion_at(quat_view, row));
-    auto const Ot = O.transposed();
-    auto const v_body = Ot * v;
-    auto const noise_body = Ot * noise;
-    return O * (hadamard_product(pref_friction, v_body) +
-                hadamard_product(pref_noise, noise_body));
-  }
-#endif
-  return hadamard_product(pref_friction, v) +
-         hadamard_product(pref_noise, noise);
-}
-
-#ifdef ESPRESSO_ROTATION
-/** Langevin thermostat for particle angular velocities (column form). */
-template <class OmegaView, class IdView
-#ifdef ESPRESSO_THERMOSTAT_PER_PARTICLE
-          ,
-          class GammaRotView
-#endif
-          >
-ESPRESSO_ATTR_ALWAYS_INLINE inline Utils::Vector3d
-friction_thermo_langevin_rotation(LangevinThermostat const &langevin,
-                                  OmegaView const &omega_view,
-                                  IdView const &id_view,
-#ifdef ESPRESSO_THERMOSTAT_PER_PARTICLE
-                                  GammaRotView const &gamma_rot_view,
-#endif
-                                  int const row, double time_step, double kT) {
-  using namespace Thermostat;
-#ifdef ESPRESSO_THERMOSTAT_PER_PARTICLE
-#ifdef ESPRESSO_PARTICLE_ANISOTROPY
-  ParticleStore::GammaValue const p_gamma_rot =
-      get_vector_at(gamma_rot_view, row);
-#else
-  ParticleStore::GammaValue const p_gamma_rot = gamma_rot_view(row);
-#endif
-  auto const gamma =
-      handle_particle_gamma(p_gamma_rot, langevin.gamma_rotation);
-  auto const pref_friction = gamma;
-  auto const pref_noise = LangevinThermostat::sigma(kT, time_step, gamma);
-#else
-  auto const pref_friction = langevin.gamma_rotation;
-  auto const pref_noise = langevin.pref_noise_rotation;
-#endif // ESPRESSO_THERMOSTAT_PER_PARTICLE
-
-  auto const noise = Random::noise_uniform<RNGSalt::LANGEVIN_ROT>(
-      langevin.rng_counter(), langevin.rng_seed(), id_view(row));
-  auto const omega = get_vector_at(omega_view, row);
-  return -hadamard_product(pref_friction, omega) +
          hadamard_product(pref_noise, noise);
 }
 #endif // ESPRESSO_ROTATION
