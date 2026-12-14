@@ -26,6 +26,7 @@
 
 #include <Kokkos_Core.hpp>
 
+#include <cassert>
 #include <concepts>
 #include <utility>
 
@@ -76,6 +77,7 @@ make_kokkos_reducer(Kernel k, Reduction reduce_op) {
  * @param reduce_op function that joins two reduction results
  *
  * both functions have to implement the same reduction.
+ * Requires a store without pending removals.
  */
 template <typename ResultType>
 ResultType reduce_over_local_particles(
@@ -91,6 +93,7 @@ ResultType reduce_over_local_particles(
   ResultType result{};
 
   auto const &cells = cs.decomposition().local_cells();
+  assert(cells.empty() or not cells.front()->store().has_pending_removals());
   if (cells.size() > 1) { // parallel loop over cells
     auto reducer = Reduction::make_kokkos_reducer<ResultType>(
         [&cells, add_partial](std::size_t const c_index, ResultType &res) {

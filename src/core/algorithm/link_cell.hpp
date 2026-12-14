@@ -22,6 +22,7 @@
 #include "Particle.hpp"
 #include "particle_store/ParticleStore.hpp"
 
+#include <cassert>
 #include <cstddef>
 
 namespace Algorithm {
@@ -43,6 +44,7 @@ namespace Algorithm {
 template <class CellRange, class DistanceFunction, class Kernel>
 void link_cell(ParticleStore &store, CellRange const &cells,
                DistanceFunction const &df, Kernel &kernel) {
+  assert(not store.has_pending_removals());
   // Rebind three views instead of creating one per pair.
   Particle p1, p_self, p_nb;
   for (auto *cell : cells) {

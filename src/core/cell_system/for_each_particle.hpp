@@ -26,10 +26,13 @@
 
 #include <Kokkos_Core.hpp>
 
+#include <cassert>
+
 #include <span>
 
 inline void CellStructure::parallel_for_each_particle_impl(
     std::span<Cell *const> cells, ParticleCallback auto &&f) const {
+  assert(not m_particle_store.has_pending_removals());
   auto &store = const_cast<ParticleStore &>(m_particle_store);
   if (cells.size() > 1) {
     Kokkos::parallel_for( // loop over cells
@@ -64,6 +67,7 @@ template <typename RowKernel>
 inline void
 CellStructure::parallel_for_each_local_row_impl(std::span<Cell *const> cells,
                                                 RowKernel &kernel) const {
+  assert(not m_particle_store.has_pending_removals());
   // Same iteration as parallel_for_each_particle_impl, but passes the store
   // row instead of a Particle view.
   if (cells.size() > 1) {

@@ -430,6 +430,7 @@ public:
    * @brief Get a local particle by id.
    *
    * The returned view is valid until the next store rebuild.
+   * Requires a store without pending removals.
    *
    * @param id Particle to get.
    * @return A view of the particle if it is local (or an indexed ghost),
@@ -437,6 +438,7 @@ public:
    */
   std::optional<Particle> get_local_particle(int id) {
     assert(id >= 0);
+    assert(not m_particle_store.has_pending_removals());
 
     if (static_cast<unsigned int>(id) >= m_id_to_store_row.size())
       return std::nullopt;
@@ -451,6 +453,7 @@ public:
   /** @overload */
   std::optional<const Particle> get_local_particle(int id) const {
     assert(id >= 0);
+    assert(not m_particle_store.has_pending_removals());
 
     if (static_cast<unsigned int>(id) >= m_id_to_store_row.size())
       return std::nullopt;
@@ -485,7 +488,10 @@ public:
     return Cells::particles(decomposition().ghost_cells());
   }
 
+  /** @brief Number of committed local particles.
+   *  Requires a store without pending removals. */
   std::size_t count_local_particles() const {
+    assert(not m_particle_store.has_pending_removals());
     std::size_t count = 0;
     for (auto const &cell : m_decomposition->local_cells()) {
       // Committed rows only; staged particles are not counted.
@@ -500,6 +506,7 @@ public:
   /**
    * @brief Run a kernel on all local particles.
    * The kernel is assumed to be thread-safe.
+   * The parallel version requires a store without pending removals.
    */
   void for_each_local_particle(ParticleCallback auto &&f,
                                bool parallel = true) const {
@@ -517,6 +524,7 @@ public:
    *
    * Visits the same rows in the same order as @ref for_each_local_particle,
    * including virtual sites. The kernel is assumed to be thread-safe.
+   * Requires a store without pending removals.
    */
   template <typename RowKernel>
   void for_each_local_particle_row(RowKernel &&kernel) const {
