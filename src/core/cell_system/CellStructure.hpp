@@ -327,6 +327,13 @@ public:
    */
   void clear_particle_index() { m_id_to_store_row.clear(); }
 
+  /**
+   * @brief Add ghosts to the particle index.
+   *
+   * Must run after ghosts_update. Ids already indexed are kept.
+   */
+  void index_ghost_particles();
+
 private:
   /**
    * @brief Rebuild the particle index from the store.
@@ -335,13 +342,6 @@ private:
    * @c index_ghost_particles once ghosts_update has filled their ids.
    */
   void rebuild_particle_index();
-
-  /**
-   * @brief Add ghosts to the particle index.
-   *
-   * Must run after ghosts_update. Ids already indexed are kept.
-   */
-  void index_ghost_particles();
 
   /** @brief A staged row and the new store row it is copied to. */
   struct StagedCopy {

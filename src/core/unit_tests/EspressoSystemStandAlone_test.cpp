@@ -1160,6 +1160,14 @@ BOOST_FIXTURE_TEST_CASE(ghost_index_first_row_wins, ParticleFactory) {
   BOOST_TEST(unique_rows == expected_rows, boost::test_tools::per_element());
   BOOST_CHECK_EQUAL(cs.get_cached_max_local_particle_id(), 9);
 
+  // Indexing ghosts again keeps the ids already indexed, even when a lower
+  // ghost row now holds the same id.
+  store.id(first_ghost_row(2)) = 7;
+  cs.index_ghost_particles();
+  BOOST_REQUIRE(cs.get_local_particle(7).has_value());
+  BOOST_CHECK_EQUAL(cs.get_local_particle(7)->store_row(), first_ghost_row(3));
+  BOOST_CHECK_EQUAL(cs.get_local_particle(9)->store_row(), first_ghost_row(0));
+
   system.on_particle_change();
 }
 
