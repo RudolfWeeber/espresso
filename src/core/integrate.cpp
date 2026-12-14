@@ -407,48 +407,24 @@ static bool integrator_step_1(CellStructure &cell_structure,
 
   auto const &thermostat = *system.thermostat;
   auto const kT = thermostat.kT;
-  // Hoist the column views out of the particle loop.
   auto &store = cell_structure.particle_store();
-  auto vel_view = store.velocity_view();
-  auto pos_view = store.position_view();
-  auto force_view = store.force_view();
-  auto id_view = store.id_view();
-  // Disabled features use empty dummy views that are never indexed.
 #ifdef ESPRESSO_MASS
   auto mass_view = store.mass_view();
-#else
-  auto mass_view = store.dummy_scalar_view();
 #endif
 #ifdef ESPRESSO_EXTERNAL_FORCES
   auto ext_flag_view = store.ext_flag_view();
-#else
-  auto ext_flag_view = store.dummy_uint8_view();
 #endif
 #ifdef ESPRESSO_ROTATION
   auto quat_view = store.quaternion_view();
   auto omega_view = store.angular_velocity_view();
   auto torque_view = store.torque_view();
   auto rotation_view = store.rotation_view();
-#else
-  auto quat_view = store.dummy_quaternion_view();
-  auto omega_view = store.dummy_vector_view();
-  auto torque_view = store.dummy_vector_view();
-  auto rotation_view = store.dummy_uint8_view();
-#endif
 #ifdef ESPRESSO_ROTATIONAL_INERTIA
   auto rinertia_view = store.rinertia_view();
 #else
+  // Never indexed without rotational inertia.
   auto rinertia_view = store.dummy_vector_view();
 #endif
-#ifdef ESPRESSO_THERMOSTAT_PER_PARTICLE
-  auto gamma_view = store.gamma_view();
-#else
-  auto gamma_view = store.dummy_scalar_view();
-#endif
-#if defined(ESPRESSO_THERMOSTAT_PER_PARTICLE) && defined(ESPRESSO_ROTATION)
-  auto gamma_rot_view = store.gamma_rot_view();
-#else
-  auto gamma_rot_view = store.dummy_scalar_view();
 #endif
   cell_structure.for_each_local_particle_row([&](int const row) {
     Particle p;
@@ -515,22 +491,10 @@ static bool integrator_step_1(CellStructure &cell_structure,
     }
     if (propagation.should_propagate_with(prop,
                                           PropagationMode::TRANS_BROWNIAN))
-      brownian_dynamics_propagator(
-          *thermostat.brownian,
-          make_brownian_row_view(pos_view, vel_view, force_view, torque_view,
-                                 quat_view, omega_view, rinertia_view, id_view,
-                                 mass_view, rotation_view, ext_flag_view,
-                                 gamma_view, gamma_rot_view, row),
-          time_step, kT);
+      brownian_dynamics_propagator(*thermostat.brownian, p, time_step, kT);
 #ifdef ESPRESSO_ROTATION
     if (propagation.should_propagate_with(prop, PropagationMode::ROT_BROWNIAN))
-      brownian_dynamics_rotator(
-          *thermostat.brownian,
-          make_brownian_row_view(pos_view, vel_view, force_view, torque_view,
-                                 quat_view, omega_view, rinertia_view, id_view,
-                                 mass_view, rotation_view, ext_flag_view,
-                                 gamma_view, gamma_rot_view, row),
-          time_step, kT);
+      brownian_dynamics_rotator(*thermostat.brownian, p, time_step, kT);
 #endif
   });
 

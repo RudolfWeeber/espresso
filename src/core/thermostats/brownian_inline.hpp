@@ -32,17 +32,14 @@
 
 #include <cmath>
 
-// The kernels take a Particle view or a BrownianRowView.
-
 /** Determine position: viscous drag driven by conservative forces.
  *  From eq. (14.39) in @cite schlick10a.
  *  @param[in]     brownian_gamma Brownian translational gamma
  *  @param[in]     p              Particle
  *  @param[in]     dt             Time step
  */
-template <class ParticleLike>
 inline Utils::Vector3d bd_drag(Thermostat::GammaType const &brownian_gamma,
-                               ParticleLike const &p, double dt) {
+                               Particle const &p, double dt) {
   // The friction tensor Z from the Eq. (14.31) of schlick10a:
   Thermostat::GammaType gamma;
 
@@ -98,9 +95,8 @@ inline Utils::Vector3d bd_drag(Thermostat::GammaType const &brownian_gamma,
  *  @param[in]     brownian_gamma Brownian translational gamma
  *  @param[in]     p              Particle
  */
-template <class ParticleLike>
 inline Utils::Vector3d bd_drag_vel(Thermostat::GammaType const &brownian_gamma,
-                                   ParticleLike const &p) {
+                                   Particle const &p) {
   // The friction tensor Z from the eq. (14.31) of schlick10a:
   Thermostat::GammaType gamma;
 
@@ -159,9 +155,8 @@ inline Utils::Vector3d bd_drag_vel(Thermostat::GammaType const &brownian_gamma,
  *  @param[in]     dt             Time step
  *  @param[in]     kT             Thermal energy
  */
-template <class ParticleLike>
 inline Utils::Vector3d bd_random_walk(BrownianThermostat const &brownian,
-                                      ParticleLike const &p, double dt,
+                                      Particle const &p, double dt,
                                       [[maybe_unused]] double kT) {
   Thermostat::GammaType sigma_pos = brownian.sigma_pos;
 #ifdef ESPRESSO_THERMOSTAT_PER_PARTICLE
@@ -228,9 +223,8 @@ inline Utils::Vector3d bd_random_walk(BrownianThermostat const &brownian,
  *  @param[in]     brownian       Parameters
  *  @param[in]     p              Particle
  */
-template <class ParticleLike>
 inline Utils::Vector3d bd_random_walk_vel(BrownianThermostat const &brownian,
-                                          ParticleLike const &p) {
+                                          Particle const &p) {
   auto const noise = Random::noise_gaussian<RNGSalt::BROWNIAN_INC>(
       brownian.rng_counter(), brownian.rng_seed(), p.id());
   Utils::Vector3d velocity = {};
@@ -258,10 +252,9 @@ inline Utils::Vector3d bd_random_walk_vel(BrownianThermostat const &brownian,
  *  @param[in]     p              Particle
  *  @param[in]     dt             Time step
  */
-template <class ParticleLike>
 inline Utils::Quaternion<double>
-bd_drag_rot(Thermostat::GammaType const &brownian_gamma_rotation,
-            ParticleLike &p, double dt) {
+bd_drag_rot(Thermostat::GammaType const &brownian_gamma_rotation, Particle &p,
+            double dt) {
   Thermostat::GammaType gamma;
 
 #ifdef ESPRESSO_THERMOSTAT_PER_PARTICLE
@@ -290,8 +283,7 @@ bd_drag_rot(Thermostat::GammaType const &brownian_gamma_rotation,
   double dphi_m = dphi.norm();
   if (dphi_m != 0.) {
     auto const dphi_u = dphi / dphi_m;
-    return local_rotate_particle_body(Utils::Quaternion<double>(p.quat()),
-                                      p.rotation(), dphi_u, dphi_m);
+    return local_rotate_particle_body(p, dphi_u, dphi_m);
   }
   return p.quat();
 }
@@ -301,10 +293,9 @@ bd_drag_rot(Thermostat::GammaType const &brownian_gamma_rotation,
  *  @param[in]     brownian_gamma_rotation Brownian rotational gamma
  *  @param[in]     p              Particle
  */
-template <class ParticleLike>
 inline Utils::Vector3d
 bd_drag_vel_rot(Thermostat::GammaType const &brownian_gamma_rotation,
-                ParticleLike const &p) {
+                Particle const &p) {
   Thermostat::GammaType gamma;
 
 #ifdef ESPRESSO_THERMOSTAT_PER_PARTICLE
@@ -338,9 +329,8 @@ bd_drag_vel_rot(Thermostat::GammaType const &brownian_gamma_rotation,
  *  @param[in]     dt             Time step
  *  @param[in]     kT             Thermal energy
  */
-template <class ParticleLike>
 inline Utils::Quaternion<double>
-bd_random_walk_rot(BrownianThermostat const &brownian, ParticleLike const &p,
+bd_random_walk_rot(BrownianThermostat const &brownian, Particle const &p,
                    double dt, double kT) {
 
   Thermostat::GammaType sigma_pos = brownian.sigma_pos_rotation;
@@ -377,8 +367,7 @@ bd_random_walk_rot(BrownianThermostat const &brownian, ParticleLike const &p,
   double dphi_m = dphi.norm();
   if (dphi_m != 0) {
     auto const dphi_u = dphi / dphi_m;
-    return local_rotate_particle_body(Utils::Quaternion<double>(p.quat()),
-                                      p.rotation(), dphi_u, dphi_m);
+    return local_rotate_particle_body(p, dphi_u, dphi_m);
   }
   return p.quat();
 }
@@ -388,10 +377,8 @@ bd_random_walk_rot(BrownianThermostat const &brownian, ParticleLike const &p,
  *  @param[in]     brownian       Parameters
  *  @param[in]     p              Particle
  */
-template <class ParticleLike>
 inline Utils::Vector3d
-bd_random_walk_vel_rot(BrownianThermostat const &brownian,
-                       ParticleLike const &p) {
+bd_random_walk_vel_rot(BrownianThermostat const &brownian, Particle const &p) {
   auto const sigma_vel = brownian.sigma_vel_rotation;
 
   Utils::Vector3d domega{};

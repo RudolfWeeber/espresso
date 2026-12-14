@@ -243,7 +243,6 @@ public:
   }
 
   // -- host-view getters for kernel wiring ----------------------------------
-  auto force_view() { return m_force.view_host(); }
 #ifdef ESPRESSO_ROTATION
   auto torque_view() { return m_torque.view_host(); }
 #endif
@@ -379,7 +378,6 @@ public:
     return scalar_value(m_gamma, row);
   }
 #endif
-  auto gamma_view() { return m_gamma.view_host(); }
 #ifdef ESPRESSO_ROTATION
 #ifdef ESPRESSO_PARTICLE_ANISOTROPY
   VectorReference gamma_rot_reference(int const row) {
@@ -396,17 +394,13 @@ public:
     return scalar_value(m_gamma_rot, row);
   }
 #endif
-  auto gamma_rot_view() { return m_gamma_rot.view_host(); }
 #endif // ESPRESSO_ROTATION
 #endif // ESPRESSO_THERMOSTAT_PER_PARTICLE
 
-  // -- typed zero-extent dummy views ----------------------------------------
-  // Placeholders for columns of compiled-out features; any access traps
+  // -- zero-extent dummy view -----------------------------------------------
+  // Placeholder for vector columns of compiled-out features; any access traps
   // under bounds checking.
   auto dummy_vector_view() { return Vector3dColumn{}.view_host(); }
-  auto dummy_quaternion_view() { return QuaternionColumn{}.view_host(); }
-  auto dummy_scalar_view() { return DoubleColumn{}.view_host(); }
-  auto dummy_uint8_view() { return Uint8Column{}.view_host(); }
 
   // -- host parameter sidecars ----------------------------------------------
   // Cold PODs in std::vector, indexed by row, rebuilt like the columns.
