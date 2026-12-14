@@ -230,48 +230,6 @@ Particle get_particle_data(int p_id) {
   return *cache_fetched_particle(p_id, buffer);
 }
 
-static auto
-get_local_particle_property(int p_id,
-                            Utils::Vector3d (*getter)(Particle const &)) {
-  // The getter needs a valid store row.
-  get_cell_structure().ensure_particle_store_synchronized();
-  auto const p = get_cell_structure().get_local_particle(p_id);
-  auto const found = p and not p->is_ghost();
-  assert(1 == boost::mpi::all_reduce(::comm_cart, static_cast<int>(found),
-                                     std::plus<>()) &&
-         "particle not found exactly once");
-  auto const local_value = found ? getter(*p) : Utils::Vector3d{};
-  return boost::mpi::all_reduce(::comm_cart, local_value, std::plus<>());
-}
-
-static void mpi_get_particle_force_local(int p_id) {
-  get_local_particle_property(
-      p_id, [](Particle const &p) { return Utils::Vector3d(p.force()); });
-}
-
-REGISTER_CALLBACK(mpi_get_particle_force_local)
-
-Utils::Vector3d get_particle_force(int p_id) {
-  Communication::mpiCallbacks().call(mpi_get_particle_force_local, p_id);
-  return get_local_particle_property(
-      p_id, [](Particle const &p) { return Utils::Vector3d(p.force()); });
-}
-
-#ifdef ESPRESSO_ROTATION
-static void mpi_get_particle_torque_lab_local(int p_id) {
-  get_local_particle_property(
-      p_id, [](Particle const &p) { return Utils::Vector3d(p.torque()); });
-}
-
-REGISTER_CALLBACK(mpi_get_particle_torque_lab_local)
-
-Utils::Vector3d get_particle_torque_lab(int p_id) {
-  Communication::mpiCallbacks().call(mpi_get_particle_torque_lab_local, p_id);
-  return get_local_particle_property(
-      p_id, [](Particle const &p) { return Utils::Vector3d(p.torque()); });
-}
-#endif // ESPRESSO_ROTATION
-
 static void mpi_get_particles_local() {
   std::vector<int> local_ids;
   boost::mpi::scatter(comm_cart, local_ids, 0);

@@ -254,7 +254,7 @@ ParticleHandle::ParticleHandle() {
        [this](Variant const &value) {
          set_particle_property(&Particle::force, value);
        },
-       [this]() { return get_particle_force(m_pid); }},
+       [this]() { return get_particle_data(m_pid).force(); }},
       {"mass",
 #ifdef ESPRESSO_MASS
        [this](Variant const &value) {
@@ -403,7 +403,7 @@ ParticleHandle::ParticleHandle() {
        [this](Variant const &value) {
          set_particle_property(&Particle::torque, value);
        },
-       [this]() { return get_particle_torque_lab(m_pid); }},
+       [this]() { return get_particle_data(m_pid).torque(); }},
 #endif // ESPRESSO_ROTATION
 #ifdef ESPRESSO_ROTATIONAL_INERTIA
       {"rinertia",
