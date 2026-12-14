@@ -26,6 +26,7 @@
 #include "Particle.hpp"
 #include "particle_store/ParticleStore.hpp"
 #include "particle_store/VectorReference.hpp"
+#include "particle_store/column_access.hpp"
 #include "rotation.hpp"
 #include "thermostat.hpp"
 #include "thermostats/brownian_inline.hpp"
@@ -76,9 +77,7 @@ public:
     return VectorReference(const_cast<double *>(&m_pos(m_row, 0)),
                            m_pos.stride(1));
   }
-  Utils::Vector3d force() const {
-    return {m_force(m_row, 0), m_force(m_row, 1), m_force(m_row, 2)};
-  }
+  Utils::Vector3d force() const { return get_vector_at(m_force, m_row); }
   VectorReference v() const {
     return VectorReference(const_cast<double *>(&m_vel(m_row, 0)),
                            m_vel.stride(1));
@@ -106,25 +105,18 @@ public:
     return detail::get_nth_bit(m_rotation(m_row), axis);
   }
   Utils::Quaternion<double> quat() const {
-    Utils::Quaternion<double> q;
-    for (unsigned int j = 0u; j < 4u; ++j)
-      q[j] = m_quat(m_row, j);
-    return q;
+    return get_quaternion_at(m_quat, m_row);
   }
   QuaternionReference quat() {
     return QuaternionReference(const_cast<double *>(&m_quat(m_row, 0)),
                                m_quat.stride(1));
   }
-  Utils::Vector3d torque() const {
-    return {m_torque(m_row, 0), m_torque(m_row, 1), m_torque(m_row, 2)};
-  }
+  Utils::Vector3d torque() const { return get_vector_at(m_torque, m_row); }
   VectorReference torque() {
     return VectorReference(const_cast<double *>(&m_torque(m_row, 0)),
                            m_torque.stride(1));
   }
-  Utils::Vector3d omega() const {
-    return {m_omega(m_row, 0), m_omega(m_row, 1), m_omega(m_row, 2)};
-  }
+  Utils::Vector3d omega() const { return get_vector_at(m_omega, m_row); }
   VectorReference omega() {
     return VectorReference(const_cast<double *>(&m_omega(m_row, 0)),
                            m_omega.stride(1));
@@ -132,9 +124,7 @@ public:
 #endif
 
 #ifdef ESPRESSO_ROTATIONAL_INERTIA
-  Utils::Vector3d rinertia() const {
-    return {m_rinertia(m_row, 0), m_rinertia(m_row, 1), m_rinertia(m_row, 2)};
-  }
+  Utils::Vector3d rinertia() const { return get_vector_at(m_rinertia, m_row); }
 #else
   Utils::Vector3d rinertia() const { return {1., 1., 1.}; }
 #endif
@@ -142,11 +132,10 @@ public:
 #ifdef ESPRESSO_THERMOSTAT_PER_PARTICLE
 #ifdef ESPRESSO_PARTICLE_ANISOTROPY
   ParticleStore::GammaValue gamma() const {
-    return {m_gamma(m_row, 0), m_gamma(m_row, 1), m_gamma(m_row, 2)};
+    return get_vector_at(m_gamma, m_row);
   }
   ParticleStore::GammaValue gamma_rot() const {
-    return {m_gamma_rot(m_row, 0), m_gamma_rot(m_row, 1),
-            m_gamma_rot(m_row, 2)};
+    return get_vector_at(m_gamma_rot, m_row);
   }
 #else
   ParticleStore::GammaValue gamma() const { return m_gamma(m_row); }

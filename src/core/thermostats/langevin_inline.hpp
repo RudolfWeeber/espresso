@@ -24,6 +24,7 @@
 #include "config/config.hpp"
 
 #include "Particle.hpp"
+#include "particle_store/column_access.hpp"
 #include "random.hpp"
 #include "rotation.hpp"
 #include "thermostat.hpp"
@@ -131,8 +132,7 @@ friction_thermo_langevin(LangevinThermostat const &langevin,
   using namespace Thermostat;
 #ifdef ESPRESSO_THERMOSTAT_PER_PARTICLE
 #ifdef ESPRESSO_PARTICLE_ANISOTROPY
-  ParticleStore::GammaValue const p_gamma{
-      gamma_view(row, 0), gamma_view(row, 1), gamma_view(row, 2)};
+  ParticleStore::GammaValue const p_gamma = get_vector_at(gamma_view, row);
 #else
   ParticleStore::GammaValue const p_gamma = gamma_view(row);
 #endif
@@ -146,15 +146,12 @@ friction_thermo_langevin(LangevinThermostat const &langevin,
 
   auto const noise = Random::noise_uniform<RNGSalt::LANGEVIN>(
       langevin.rng_counter(), langevin.rng_seed(), id_view(row));
-  Utils::Vector3d const v{vel_view(row, 0), vel_view(row, 1), vel_view(row, 2)};
+  auto const v = get_vector_at(vel_view, row);
 #ifdef ESPRESSO_PARTICLE_ANISOTROPY
   auto const aniso_flag = (pref_friction[0] != pref_friction[1]) ||
                           (pref_friction[1] != pref_friction[2]);
   if (aniso_flag) {
-    Utils::Quaternion<double> quat;
-    for (unsigned int j = 0u; j < 4u; ++j)
-      quat[j] = quat_view(row, j);
-    auto const O = rotation_matrix(quat);
+    auto const O = rotation_matrix(get_quaternion_at(quat_view, row));
     auto const Ot = O.transposed();
     auto const v_body = Ot * v;
     auto const noise_body = Ot * noise;
@@ -185,8 +182,8 @@ friction_thermo_langevin_rotation(LangevinThermostat const &langevin,
   using namespace Thermostat;
 #ifdef ESPRESSO_THERMOSTAT_PER_PARTICLE
 #ifdef ESPRESSO_PARTICLE_ANISOTROPY
-  ParticleStore::GammaValue const p_gamma_rot{
-      gamma_rot_view(row, 0), gamma_rot_view(row, 1), gamma_rot_view(row, 2)};
+  ParticleStore::GammaValue const p_gamma_rot =
+      get_vector_at(gamma_rot_view, row);
 #else
   ParticleStore::GammaValue const p_gamma_rot = gamma_rot_view(row);
 #endif
@@ -201,8 +198,7 @@ friction_thermo_langevin_rotation(LangevinThermostat const &langevin,
 
   auto const noise = Random::noise_uniform<RNGSalt::LANGEVIN_ROT>(
       langevin.rng_counter(), langevin.rng_seed(), id_view(row));
-  Utils::Vector3d const omega{omega_view(row, 0), omega_view(row, 1),
-                              omega_view(row, 2)};
+  auto const omega = get_vector_at(omega_view, row);
   return -hadamard_product(pref_friction, omega) +
          hadamard_product(pref_noise, noise);
 }

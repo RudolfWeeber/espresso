@@ -31,6 +31,7 @@
 
 #include "Particle.hpp"
 #include "ParticleRange.hpp"
+#include "particle_store/column_access.hpp"
 
 #include <utils/Vector.hpp>
 #include <utils/mask.hpp>
@@ -196,31 +197,24 @@ inline void velocity_verlet_rotator_1(QuatView const &quat_view,
   if (rotation == 0u)
     return; // matches Particle::can_rotate()
 
-  Utils::Quaternion<double> quat;
-  for (unsigned int j = 0u; j < 4u; ++j)
-    quat[j] = quat_view(row, j);
-  Utils::Vector3d omega{omega_view(row, 0), omega_view(row, 1),
-                        omega_view(row, 2)};
+  auto quat = get_quaternion_at(quat_view, row);
+  auto omega = get_vector_at(omega_view, row);
 #ifdef ESPRESSO_ROTATIONAL_INERTIA
-  Utils::Vector3d const rinertia{rinertia_view(row, 0), rinertia_view(row, 1),
-                                 rinertia_view(row, 2)};
+  auto const rinertia = get_vector_at(rinertia_view, row);
 #else
   Utils::Vector3d const rinertia{1., 1., 1.};
 #endif
   // The torque column holds the lab-frame torque at time t: express it in the
   // body frame of q(t) for the half kick and the quaternion update.
-  Utils::Vector3d const torque_lab{torque_view(row, 0), torque_view(row, 1),
-                                   torque_view(row, 2)};
+  auto const torque_lab = get_vector_at(torque_view, row);
   auto const torque =
       convert_torque_to_body_frame_apply_fix(quat, torque_lab, rotation);
 
   propagate_omega_quat_values(quat, omega, rinertia, torque, rotation,
                               time_step);
 
-  for (unsigned int j = 0u; j < 3u; ++j)
-    omega_view(row, j) = omega[j];
-  for (unsigned int j = 0u; j < 4u; ++j)
-    quat_view(row, j) = quat[j];
+  set_vector_at(omega_view, row, omega);
+  set_quaternion_at(quat_view, row, quat);
 }
 
 template <class QuatView, class OmegaView, class RinertiaView, class TorqueView,
@@ -235,29 +229,23 @@ inline void velocity_verlet_rotator_2(QuatView const &quat_view,
   if (rotation == 0u)
     return; // matches Particle::can_rotate()
 
-  Utils::Quaternion<double> quat;
-  for (unsigned int j = 0u; j < 4u; ++j)
-    quat[j] = quat_view(row, j);
-  Utils::Vector3d const torque_space{torque_view(row, 0), torque_view(row, 1),
-                                     torque_view(row, 2)};
+  auto const quat = get_quaternion_at(quat_view, row);
+  auto const torque_space = get_vector_at(torque_view, row);
   // Half kick with the torque at t+dt in the body frame of q(t+dt). The torque
   // column keeps the lab-frame torque for the next rotator_1 call.
   auto const torque =
       convert_torque_to_body_frame_apply_fix(quat, torque_space, rotation);
 
-  Utils::Vector3d omega{omega_view(row, 0), omega_view(row, 1),
-                        omega_view(row, 2)};
+  auto omega = get_vector_at(omega_view, row);
 #ifdef ESPRESSO_ROTATIONAL_INERTIA
-  Utils::Vector3d const rinertia{rinertia_view(row, 0), rinertia_view(row, 1),
-                                 rinertia_view(row, 2)};
+  auto const rinertia = get_vector_at(rinertia_view, row);
 #else
   Utils::Vector3d const rinertia{1., 1., 1.};
 #endif
 
   convert_torque_propagate_omega_values(omega, rinertia, torque, time_step);
 
-  for (unsigned int j = 0u; j < 3u; ++j)
-    omega_view(row, j) = omega[j];
+  set_vector_at(omega_view, row, omega);
 }
 
 #endif // ESPRESSO_ROTATION
