@@ -137,11 +137,12 @@ static ParticleForce external_force(Particle const &p) {
       if (propagation.should_propagate_with(prop,
                                             PropagationMode::ROT_LANGEVIN))
         torque += convert_vector_body_to_space(
-            p, friction_thermo_langevin_rotation(langevin, omega_view, id_view,
+            p.quat(),
+            friction_thermo_langevin_rotation(langevin, omega_view, id_view,
 #ifdef ESPRESSO_THERMOSTAT_PER_PARTICLE
-                                                 gamma_rot_view,
+                                              gamma_rot_view,
 #endif
-                                                 row, time_step, kT));
+                                              row, time_step, kT));
 #endif
     }
   });

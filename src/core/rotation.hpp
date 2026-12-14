@@ -71,19 +71,6 @@ void convert_torque_propagate_omega(Particle &p, double time_step);
 
 // Frame conversion routines
 inline Utils::Vector3d
-convert_vector_body_to_space(const Particle &p, const Utils::Vector3d &vec) {
-  return Utils::Quaternion<double>(p.quat()) * vec;
-}
-
-inline Utils::Vector3d convert_vector_space_to_body(const Particle &p,
-                                                    const Utils::Vector3d &v) {
-  auto const quaternion = Utils::Quaternion<double>(p.quat());
-  assert(quaternion.norm() > 0.0);
-  return rotation_matrix(quaternion).transposed() * v;
-}
-
-// Overloads taking the quaternion by value
-inline Utils::Vector3d
 convert_vector_body_to_space(Utils::Quaternion<double> const &quat,
                              const Utils::Vector3d &vec) {
   return quat * vec;
@@ -147,20 +134,6 @@ convert_dip_to_quat(const Utils::Vector3d &dip) {
 /** Rotate the particle p around the body-frame defined NORMALIZED axis
  *  @p aBodyFrame by amount @p phi.
  */
-inline Utils::Quaternion<double>
-local_rotate_particle_body(Particle const &p,
-                           const Utils::Vector3d &axis_body_frame,
-                           const double phi) {
-  // Rotation turned off entirely?
-  if (!p.can_rotate())
-    return Utils::Quaternion<double>(p.quat());
-  if (std::abs(phi) > std::numeric_limits<double>::epsilon())
-    return Utils::Quaternion<double>(p.quat()) *
-           boost::qvm::rot_quat(mask(p.rotation(), axis_body_frame), phi);
-  return Utils::Quaternion<double>(p.quat());
-}
-
-/** @brief Overload of @ref local_rotate_particle_body taking values. */
 inline Utils::Quaternion<double> local_rotate_particle_body(
     Utils::Quaternion<double> const &quat, std::uint8_t const rotation,
     const Utils::Vector3d &axis_body_frame, const double phi) {
@@ -170,6 +143,15 @@ inline Utils::Quaternion<double> local_rotate_particle_body(
   if (std::abs(phi) > std::numeric_limits<double>::epsilon())
     return quat * boost::qvm::rot_quat(mask(rotation, axis_body_frame), phi);
   return quat;
+}
+
+/** @brief Overload of @ref local_rotate_particle_body taking a particle. */
+inline Utils::Quaternion<double>
+local_rotate_particle_body(Particle const &p,
+                           const Utils::Vector3d &axis_body_frame,
+                           const double phi) {
+  return local_rotate_particle_body(p.quat(), p.rotation(), axis_body_frame,
+                                    phi);
 }
 
 /** Rotate the particle p around the NORMALIZED axis aSpaceFrame by amount phi
@@ -184,12 +166,6 @@ inline void local_rotate_particle(Particle &p,
   }
 }
 
-inline void convert_torque_to_body_frame_apply_fix(Particle &p) {
-  auto torque_ref = p.torque();
-  auto const torque = convert_vector_space_to_body(p, torque_ref);
-  torque_ref = mask(p.rotation(), torque);
-}
-
 /** @brief Convert a space-frame torque to the body frame and apply the
  *  rotation-axis fix.
  */
@@ -197,8 +173,13 @@ inline Utils::Vector3d
 convert_torque_to_body_frame_apply_fix(Utils::Quaternion<double> const &quat,
                                        Utils::Vector3d const &torque,
                                        std::uint8_t const rotation) {
-  auto const torque_body = rotation_matrix(quat).transposed() * torque;
-  return mask(rotation, torque_body);
+  return mask(rotation, convert_vector_space_to_body(quat, torque));
+}
+
+inline void convert_torque_to_body_frame_apply_fix(Particle &p) {
+  Particle const &view = p;
+  p.torque() = convert_torque_to_body_frame_apply_fix(
+      view.quat(), view.torque(), view.rotation());
 }
 
 // Velocity Verlet rotation kernels operating on one store row

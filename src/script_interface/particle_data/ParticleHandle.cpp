@@ -397,7 +397,7 @@ ParticleHandle::ParticleHandle() {
        },
        [this]() {
          auto const p = get_particle_data(m_pid);
-         return convert_vector_body_to_space(p, p.omega());
+         return convert_vector_body_to_space(p.quat(), p.omega());
        }},
       {"torque_lab",
        [this](Variant const &value) {
