@@ -338,8 +338,6 @@ static void lb_coupling_sanity_checks(Particle const &p) {
   lb does (at the moment) not support rotational particle coupling.
   Consequently, anisotropic particles are also not supported.
   */
-  // gamma() returns a value/proxy (not an lvalue reference) once the friction
-  // coefficient moves into the ParticleStore columns; bind by value.
   Utils::Vector3d const p_gamma = p.gamma();
   if (p_gamma[0] != p_gamma[1] or p_gamma[1] != p_gamma[2]) {
     runtimeErrorMsg() << "anisotropic particle (id " << p.id()

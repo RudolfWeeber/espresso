@@ -166,15 +166,11 @@ class InteractionsBondedTest(ut.TestCase):
 
     @utx.skipIfMissingFeatures(["ELECTROSTATICS"])
     def test_coulomb_ghost_partner(self):
-        """Regression test: a bonded-Coulomb pair whose partner is reached
-        through the deduped ghost tail. With a 2-rank ``[2, 1, 1]`` node grid
-        the box is split at ``x = box_l / 2``; placing the two partners on
-        opposite sides of that plane forces the bond partner to be resolved as
-        a ghost, i.e. at a pack index in the tail where ``row(idx) != idx``.
-        The bonded-Coulomb energy/pressure/force kernels must translate the
-        pack index to the store row before reading the charge; reading the
-        charge by raw pack index yields the wrong store row (and hence the
-        wrong ``q1 * q2`` product) for the ghost partner.
+        """A bonded-Coulomb pair whose partners sit on opposite sides of
+        a domain boundary. With a 2-rank ``[2, 1, 1]`` node grid the box is
+        split at ``x = box_l / 2``, so each rank sees the bond partner as a
+        ghost particle. Energy, forces and pressure must use the charges of
+        both partners.
         """
         system = self.system
         system.part.clear()
@@ -194,7 +190,7 @@ class InteractionsBondedTest(ut.TestCase):
 
         system.integrator.run(recalc_forces=True, steps=0)
 
-        # Energy: q1 * q2 = -1 must survive the store-row translation.
+        # Energy with q1 * q2 = -1.
         E_sim = system.analysis.energy()["total"]
         E_ref = coulomb_potential(dist, k, q1, q2)
         self.assertAlmostEqual(E_sim, E_ref, places=7)

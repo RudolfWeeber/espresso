@@ -46,9 +46,7 @@
 
 namespace CollisionDetection {
 
-// get_local_particle returns a by-value view, so this must return by value too
-// -- returning a reference would dangle into the local optional. A Particle is
-// a 16-byte handle; by-value is cheap.
+// Returns a view that aliases the particle's store row.
 inline Particle get_part(CellStructure &cell_structure, int id) {
   auto p = cell_structure.get_local_particle(id);
 

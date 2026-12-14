@@ -108,8 +108,8 @@ class CellSystem(ut.TestCase):
     @utx.skipIfMissingFeatures(["LENNARD_JONES"])
     def test_force_survives_migration(self):
         """
-        Regression test: a particle that moves to a new cell (or subdomain on
-        a multi-rank run) during a global resort must carry its force with it.
+        A particle that moves to a new cell (or subdomain on a multi-rank
+        run) during a global resort keeps its force.
         We compute a non-trivial pair force, move a particle far enough to
         leave its cell, then trigger a global resort WITHOUT recomputing forces
         (cell_system.resort()). The particle's force must be exactly the
