@@ -32,14 +32,14 @@
 
 namespace {
 // -- per-column permute kernels -------------------------------------------
-// Copy rows with permutation entry >= 0; rows with negative entries are
-// left for seed_default_row. Each new row is written by exactly one thread,
-// and the non-negative entries are distinct.
 auto permutation_range(std::span<int const> permutation) {
   return Kokkos::RangePolicy<Kokkos::DefaultHostExecutionSpace>(
       std::size_t{0}, permutation.size());
 }
 
+// Copy rows with permutation entry >= 0; rows with negative entries are
+// left for seed_default_row. Each new row is written by exactly one thread,
+// and the non-negative entries are distinct.
 // @tparam N is the component count.
 template <std::size_t N, class ColumnType>
 void permute_column(ColumnType &new_column, ColumnType const &old_column,
@@ -433,7 +433,7 @@ void ParticleStore::permute_rebuild(std::span<int const> const permutation,
                            seed_default_row(static_cast<int>(new_row));
                          }
                        });
-  Kokkos::fence();
+  Kokkos::DefaultHostExecutionSpace().fence();
 
   finish_rebuild();
 }
