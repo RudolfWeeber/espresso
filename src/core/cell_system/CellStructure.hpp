@@ -963,45 +963,17 @@ private:
   void link_cell(auto kernel) {
     auto const maybe_box = decomposition().minimum_image_distance();
     if (maybe_box) {
-      link_cell_rows(detail::MinimalImageDistance{decomposition().box()},
-                     kernel);
+      Algorithm::link_cell(m_particle_store, decomposition().local_cells(),
+                           detail::MinimalImageDistance{decomposition().box()},
+                           kernel);
     } else {
       if (decomposition().box().type() != BoxType::CUBOID) {
         throw std::runtime_error("Non-cuboid box type is not compatible with a "
                                  "particle decomposition that relies on "
                                  "EuclideanDistance for distance calculation.");
       }
-      link_cell_rows(detail::EuclidianDistance{}, kernel);
-    }
-  }
-
-  /** @brief Link-cell loop over store rows, in @ref Algorithm::link_cell
-   *  pair order. Rebinds cached views instead of creating new ones. */
-  template <class DistanceFunction, class Kernel>
-  void link_cell_rows(DistanceFunction const &df, Kernel &kernel) {
-    auto &store = m_particle_store;
-    Particle p1, p_self, p_nb;
-    for (auto *cell : decomposition().local_cells()) {
-      // Requires a clean store: no pending removals in the row range.
-      auto const offset = cell->offset();
-      auto const n = cell->count();
-      for (std::size_t i = 0u; i < n; ++i) {
-        p1.attach_to_store(store, static_cast<int>(offset + i));
-        // Pairs within this cell (j > i), same order as Algorithm::link_cell.
-        for (std::size_t j = i + 1u; j < n; ++j) {
-          p_self.attach_to_store(store, static_cast<int>(offset + j));
-          kernel(p1, p_self, df(p1, p_self));
-        }
-        // Pairs with the red-partition neighbours, same order.
-        for (auto *neighbor : cell->neighbors().red()) {
-          auto const nb_offset = neighbor->offset();
-          auto const nb_n = neighbor->count();
-          for (std::size_t k = 0u; k < nb_n; ++k) {
-            p_nb.attach_to_store(store, static_cast<int>(nb_offset + k));
-            kernel(p1, p_nb, df(p1, p_nb));
-          }
-        }
-      }
+      Algorithm::link_cell(m_particle_store, decomposition().local_cells(),
+                           detail::EuclidianDistance{}, kernel);
     }
   }
 

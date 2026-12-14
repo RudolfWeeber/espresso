@@ -86,11 +86,16 @@ BOOST_AUTO_TEST_CASE(link_cell) {
   std::vector<std::pair<int, int>> lc_pairs;
   lc_pairs.reserve((n_part * (n_part - 1u)) / 2u);
 
-  Algorithm::link_cell(cells.begin(), cells.end(),
-                       [&lc_pairs](Particle const &p1, Particle const &p2) {
-                         if (p1.id() <= p2.id())
-                           lc_pairs.emplace_back(p1.id(), p2.id());
-                       });
+  std::vector<Cell *> cell_ptrs;
+  for (auto &c : cells) {
+    cell_ptrs.push_back(&c);
+  }
+  auto const distance = [](Particle const &, Particle const &) { return 0; };
+  auto kernel = [&lc_pairs](Particle const &p1, Particle const &p2, int) {
+    if (p1.id() <= p2.id())
+      lc_pairs.emplace_back(p1.id(), p2.id());
+  };
+  Algorithm::link_cell(store, cell_ptrs, distance, kernel);
 
   BOOST_CHECK(lc_pairs.size() == (n_part * (n_part - 1u) / 2u));
 

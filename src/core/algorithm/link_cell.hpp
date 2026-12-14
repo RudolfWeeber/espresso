@@ -19,37 +19,47 @@
 
 #pragma once
 
-#include <iterator>
+#include "Particle.hpp"
+#include "particle_store/ParticleStore.hpp"
+
+#include <cstddef>
 
 namespace Algorithm {
 
 /**
- * @brief Iterates over all particles in the cell range,
- *        and over all pairs within the cells and with
- *        their neighbors.
+ * @brief Iterates over all pairs within the cells and with
+ *        their red neighbors.
+ *
+ * For each particle of a cell, the pairs with the later particles of the
+ * same cell come first, then the pairs with the particles of the red
+ * neighbors, in neighbor order. Walks the raw row range of each cell,
+ * so the store must have no pending removals.
+ *
+ * @param store Store the cell rows index into.
+ * @param cells Range of cell pointers.
+ * @param df Distance function, callable with (Particle, Particle).
+ * @param kernel Pair kernel, callable with (Particle, Particle, distance).
  */
-template <typename CellIterator, typename PairKernel>
-void link_cell(CellIterator first, CellIterator last,
-               PairKernel &&pair_kernel) {
-  for (auto cell = first; cell != last; ++cell) {
-    // particles() returns a lightweight row-range VIEW by value; its iterators
-    // reference the cell's stable row bag, so the range object is a cheap
-    // handle held for the loop. Each iterator reuses its own cached view, so
-    // `*it` (p1) stays valid while the inner `jt`/neighbor loops advance their
-    // own independent iterators.
-    auto local_particles = cell->particles();
-    for (auto it = local_particles.begin(); it != local_particles.end(); ++it) {
-      auto &p1 = *it;
-
-      /* Pairs in this cell */
-      for (auto jt = std::next(it); jt != local_particles.end(); ++jt) {
-        pair_kernel(p1, *jt);
+template <class CellRange, class DistanceFunction, class Kernel>
+void link_cell(ParticleStore &store, CellRange const &cells,
+               DistanceFunction const &df, Kernel &kernel) {
+  // Rebind three views instead of creating one per pair.
+  Particle p1, p_self, p_nb;
+  for (auto *cell : cells) {
+    auto const offset = cell->offset();
+    auto const n = cell->count();
+    for (std::size_t i = 0u; i < n; ++i) {
+      p1.attach_to_store(store, static_cast<int>(offset + i));
+      for (std::size_t j = i + 1u; j < n; ++j) {
+        p_self.attach_to_store(store, static_cast<int>(offset + j));
+        kernel(p1, p_self, df(p1, p_self));
       }
-
-      /* Pairs with neighbors */
-      for (auto &neighbor : cell->neighbors().red()) {
-        for (auto &p2 : neighbor->particles()) {
-          pair_kernel(p1, p2);
+      for (auto *neighbor : cell->neighbors().red()) {
+        auto const nb_offset = neighbor->offset();
+        auto const nb_n = neighbor->count();
+        for (std::size_t k = 0u; k < nb_n; ++k) {
+          p_nb.attach_to_store(store, static_cast<int>(nb_offset + k));
+          kernel(p1, p_nb, df(p1, p_nb));
         }
       }
     }
