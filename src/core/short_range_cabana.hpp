@@ -45,27 +45,24 @@
 
 ESPRESSO_ATTR_ALWAYS_INLINE inline void
 commit_particle(Particle const &p, auto const index,
-                CellStructure::AoSoA_pack &aosoa, bool const rebuild) {
+                CellStructure::AoSoA_pack &aosoa) {
   // Other fields alias the ParticleStore columns; charge/dipm are refreshed
   // in refresh_pack_charges / refresh_pack_dipm.
-  // Only commit on rebuild: type, exclusion flags. Changing either forces
+  // Committed on rebuild only: type, exclusion flags. Changing either forces
   // a resort via on_particle_change, hence a rebuild.
-  if (rebuild) {
-    aosoa.type(index) = p.type();
+  aosoa.type(index) = p.type();
 #ifdef ESPRESSO_EXCLUSIONS
-    bool const has_exclusion = not p.exclusions().empty();
-    aosoa.set_has_exclusion(index, has_exclusion);
-    // Record the any-exclusion aggregate on the host. This is intentionally NOT
-    // done inside the device-qualified set_has_exclusion: this commit sweep
-    // runs on the host execution space, and the aggregate is a host
-    // std::atomic.
-    if (has_exclusion) {
-      aosoa.mark_any_exclusion();
-    }
-#else
-    aosoa.flags(index) = 0;
-#endif
+  bool const has_exclusion = not p.exclusions().empty();
+  aosoa.set_has_exclusion(index, has_exclusion);
+  // Record the any-exclusion aggregate on the host, not inside the
+  // device-qualified set_has_exclusion: this commit sweep runs on the host
+  // execution space, and the aggregate is a host std::atomic.
+  if (has_exclusion) {
+    aosoa.mark_any_exclusion();
   }
+#else
+  aosoa.flags(index) = 0;
+#endif
 }
 
 /** @brief Reads particle positions through a base pointer plus row and
@@ -267,7 +264,7 @@ update_cabana_state(CellStructure &cell_structure,
         [&unique_particles, &aosoa, &id_to_index, &cell_structure, &pair_count,
          &angle_count, &dihedral_count](int const index) {
           auto const &p = *unique_particles.at(index);
-          commit_particle(p, index, aosoa, true);
+          commit_particle(p, index, aosoa);
           id_to_index(p.id()) = index;
           if (not p.is_ghost()) {
             cell_structure.update_bond_storage(pair_count, angle_count,

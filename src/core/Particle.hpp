@@ -480,9 +480,6 @@ public:
     return m_particle_store->ext_flag(m_store_row);
   }
   bool has_fixed_coordinates() const { return static_cast<bool>(fixed()); }
-  /** @brief Fixed-coordinate bitfield; bit @c axis set means fixed. Lets hot
-   *  loops read the column once instead of per axis. */
-  std::uint8_t fixed_flags_byte() const { return fixed(); }
   bool is_fixed_along(unsigned int const axis) const {
     assert(axis <= 2u);
     return detail::get_nth_bit(fixed(), axis);
@@ -505,9 +502,6 @@ public:
   }
 #else  // ESPRESSO_EXTERNAL_FORCES
   constexpr bool has_fixed_coordinates() const { return false; }
-  constexpr std::uint8_t fixed_flags_byte() const {
-    return static_cast<std::uint8_t>(0u);
-  }
   constexpr bool is_fixed_along(unsigned int const) const { return false; }
 #endif // ESPRESSO_EXTERNAL_FORCES
 #ifdef ESPRESSO_ENGINE
