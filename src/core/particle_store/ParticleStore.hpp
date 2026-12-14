@@ -83,6 +83,15 @@ public:
   using GammaColumn = ScalarColumn;
 #endif
 
+  ParticleStore() = default;
+  /** Not copyable: copies would share the Kokkos columns but duplicate the
+   *  host sidecars. Use @ref copy_row to copy particle data. */
+  ParticleStore(ParticleStore const &) = delete;
+  ParticleStore &operator=(ParticleStore const &) = delete;
+  ParticleStore(ParticleStore &&) = default;
+  ParticleStore &operator=(ParticleStore &&) = default;
+  ~ParticleStore() = default;
+
   std::size_t number_of_local_particles() const {
     return m_number_of_local_particles;
   }
