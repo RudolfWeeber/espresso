@@ -167,7 +167,7 @@ template <class ParticleLike>
 inline void brownian_dynamics_propagator(BrownianThermostat const &brownian,
                                          ParticleLike &&p, double time_step,
                                          double kT) {
-  auto pos = p.pos();
+  VectorReference pos = p.pos();
   pos += bd_drag(brownian.gamma, p, time_step);
   p.v() = bd_drag_vel(brownian.gamma, p);
   pos += bd_random_walk(brownian, p, time_step, kT);
@@ -185,7 +185,7 @@ inline void brownian_dynamics_rotator(BrownianThermostat const &brownian,
   // Convert the torque to the body frame and apply the axis fix.
   p.torque() = convert_torque_to_body_frame_apply_fix(
       Utils::Quaternion<double>(p.quat()), torque_lab, p.rotation());
-  auto quat = p.quat();
+  QuaternionReference quat = p.quat();
   quat = bd_drag_rot(brownian.gamma_rotation, p, time_step);
   p.omega() = bd_drag_vel_rot(brownian.gamma_rotation, p);
   quat = bd_random_walk_rot(brownian, p, time_step, kT);
