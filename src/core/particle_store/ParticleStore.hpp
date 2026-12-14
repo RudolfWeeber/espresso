@@ -103,7 +103,7 @@ public:
   }
 
   void mark_dirty() { m_dirty = true; }
-  /** @brief Row-assignment generation, bumped by finish_rebuild.
+  /** @brief Row-assignment generation, bumped by every rebuild.
    *  Row-derived caches stay valid while it is unchanged. */
   std::uint64_t generation() const { return m_generation; }
   bool is_dirty() const { return m_dirty; }

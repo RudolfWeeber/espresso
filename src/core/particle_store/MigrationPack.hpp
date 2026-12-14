@@ -33,9 +33,8 @@
  *   [ ragged BONDS leg      : per row, run length (u64) then the ints ]
  *   [ ragged EXCLUSIONS leg : per row, run length (u64) then the ints ]
  *
- * The field set matches @ref ParticleStore::copy_row, minus the ghost flag
- * (migrating particles are never ghosts) and the RATTLE correction
- * (per-iteration scratch).
+ * The field set matches @ref ParticleStore::copy_row, minus the RATTLE
+ * correction (per-iteration scratch).
  */
 
 #include "particle_store/ParticleStore.hpp"
