@@ -51,11 +51,6 @@ void ShapeBasedConstraint::ensure_part_rep_attached() const {
   if (part_rep.store_row() >= 0) {
     return;
   }
-  // Co-own the Kokkos runtime so m_part_rep_store's Views can be released in
-  // our destructor even if this constraint outlives the last CellStructure
-  // (mirrors CellStructure::set_kokkos_handle). Kokkos is guaranteed
-  // initialized by the time any part_rep field is touched (the System exists).
-  m_kokkos_handle = ::kokkos_handle;
   m_part_rep_store.allocate_rows(1u, 0u);
   m_part_rep_store.seed_default_row(0);
   part_rep = m_part_rep_store.make_view(0);

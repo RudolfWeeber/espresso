@@ -50,9 +50,6 @@ public:
     update();
   }
 
-  /** Release the store while Kokkos is still alive. */
-  ~PartCfg() { m_store.release_columns(); }
-
   PartCfg(PartCfg const &) = delete;
   PartCfg &operator=(PartCfg const &) = delete;
 

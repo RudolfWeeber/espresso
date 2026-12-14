@@ -36,7 +36,6 @@
 #include <utility>
 
 // forward declaration
-struct KokkosHandle;
 
 namespace System {
 class System;
@@ -50,11 +49,6 @@ public:
       : part_rep{}, m_shape{std::make_shared<Shapes::NoWhere>()},
         m_penetrable{false}, m_only_positive{false}, m_local_force{},
         m_outer_normal_force{}, m_system{} {}
-
-  ~ShapeBasedConstraint() override {
-    // Release the store while Kokkos is still alive.
-    m_part_rep_store.release_columns();
-  }
 
   void add_energy(const Particle &p, const Utils::Vector3d &folded_pos,
                   double time, Observable_stat &energy) const override;
@@ -117,8 +111,6 @@ private:
   mutable Particle part_rep;
   /** Single-row store backing @c part_rep. */
   mutable ParticleStore m_part_rep_store;
-  /** Keeps Kokkos alive until @c m_part_rep_store is released. */
-  mutable std::shared_ptr<KokkosHandle> m_kokkos_handle;
   std::shared_ptr<Shapes::Shape> m_shape;
   bool m_penetrable;
   bool m_only_positive;

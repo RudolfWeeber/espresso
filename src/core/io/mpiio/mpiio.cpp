@@ -532,6 +532,5 @@ void mpi_mpiio_common_read(const std::string &prefix, unsigned fields,
   for (auto &p : particles) {
     cell_structure.add_particle(std::move(p));
   }
-  io_store.release_columns();
 }
 } // namespace Mpiio

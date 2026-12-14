@@ -84,9 +84,6 @@ CellStructure::~CellStructure() {
          "~CellStructure: ghost force reduction still in flight at destruction "
          "— ghosts_reduce_forces_finish() was not called");
   clear_local_properties();
-  // The handle reset below may finalize Kokkos: free the stores first.
-  m_particle_store.release_columns();
-  m_staging_store.release_columns();
   // Kokkos handle can only be freed after all Cabana containers have been freed
   m_kokkos_handle.reset();
 }

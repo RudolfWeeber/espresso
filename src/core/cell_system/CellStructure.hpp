@@ -1084,12 +1084,6 @@ public:
   Particle make_new_particle_view();
   /** @brief Drop all staged rows, keeping the capacity. */
   void clear_staging_store() { m_staging_store_next_row = 0; }
-  /** @brief Free the staging store. Must run before Kokkos finalize. */
-  void release_staging_store() {
-    m_staging_store.release_columns();
-    m_staging_store_next_row = 0;
-    m_staging_store_capacity = 0u;
-  }
 
   /** @brief Staging handle for particle migration in the decompositions. */
   MigrationStaging make_migration_staging() {

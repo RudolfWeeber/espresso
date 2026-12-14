@@ -35,11 +35,13 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <type_traits>
 #include <vector>
 
 struct Particle; // attach_to_store is defined in Particle.hpp
+struct KokkosHandle;
 
 /**
  * @brief Array-based particle storage (structure of arrays).
@@ -166,161 +168,6 @@ public:
 
   /** @brief Write the default new-particle values to @p row. */
   void seed_default_row(int row);
-
-  /** Release all Kokkos-backed columns; call before Kokkos::finalize. */
-  void release_columns() {
-    m_force = Vector3dColumn{};
-#ifdef ESPRESSO_ROTATION
-    m_torque = Vector3dColumn{};
-#endif
-#ifdef ESPRESSO_BOND_CONSTRAINT
-    m_rattle_correction = Vector3dColumn{};
-#endif
-    m_position = Vector3dColumn{};
-    m_image_box = Vector3iColumn{};
-#ifdef ESPRESSO_ROTATION
-    m_quaternion = QuaternionColumn{};
-#endif
-    m_position_at_last_verlet_update = Vector3dColumn{};
-#ifdef ESPRESSO_BOND_CONSTRAINT
-    m_position_last_time_step = Vector3dColumn{};
-#endif
-    m_lees_edwards_offset = DoubleColumn{};
-    m_lees_edwards_flag = ShortColumn{};
-    m_velocity = Vector3dColumn{};
-#ifdef ESPRESSO_ROTATION
-    m_angular_velocity = Vector3dColumn{};
-#endif
-    m_old_force = Vector3dColumn{};
-#ifdef ESPRESSO_ROTATION
-    m_old_torque = Vector3dColumn{};
-#endif
-#ifdef ESPRESSO_BOND_CONSTRAINT
-    m_old_rattle_correction = Vector3dColumn{};
-#endif
-    m_old_position = Vector3dColumn{};
-    m_old_image_box = Vector3iColumn{};
-#ifdef ESPRESSO_ROTATION
-    m_old_quaternion = QuaternionColumn{};
-#endif
-    m_old_position_at_last_verlet_update = Vector3dColumn{};
-#ifdef ESPRESSO_BOND_CONSTRAINT
-    m_old_position_last_time_step = Vector3dColumn{};
-#endif
-    m_old_lees_edwards_offset = DoubleColumn{};
-    m_old_lees_edwards_flag = ShortColumn{};
-    m_old_velocity = Vector3dColumn{};
-#ifdef ESPRESSO_ROTATION
-    m_old_angular_velocity = Vector3dColumn{};
-#endif
-    // Parameter columns.
-    m_id = IntColumn{};
-    m_mol_id = IntColumn{};
-    m_type = IntColumn{};
-    m_propagation = IntColumn{};
-#ifdef ESPRESSO_ROTATION
-    m_rotation = Uint8Column{};
-#endif
-#ifdef ESPRESSO_EXTERNAL_FORCES
-    m_ext_flag = Uint8Column{};
-#endif
-#ifdef ESPRESSO_MASS
-    m_mass = DoubleColumn{};
-#endif
-#ifdef ESPRESSO_ELECTROSTATICS
-    m_q = DoubleColumn{};
-#endif
-#ifdef ESPRESSO_DIPOLES
-    m_dipm = DoubleColumn{};
-#endif
-#ifdef ESPRESSO_ROTATIONAL_INERTIA
-    m_rinertia = Vector3dColumn{};
-#endif
-#ifdef ESPRESSO_LB_ELECTROHYDRODYNAMICS
-    m_mu_E = Vector3dColumn{};
-#endif
-#ifdef ESPRESSO_DIPOLE_FIELD_TRACKING
-    m_dip_fld = Vector3dColumn{};
-#endif
-#ifdef ESPRESSO_EXTERNAL_FORCES
-    m_ext_force = Vector3dColumn{};
-#ifdef ESPRESSO_ROTATION
-    m_ext_torque = Vector3dColumn{};
-#endif
-#endif
-#ifdef ESPRESSO_THERMOSTAT_PER_PARTICLE
-    m_gamma = GammaColumn{};
-#ifdef ESPRESSO_ROTATION
-    m_gamma_rot = GammaColumn{};
-#endif
-#endif
-    // Parameter spares.
-    m_old_id = IntColumn{};
-    m_old_mol_id = IntColumn{};
-    m_old_type = IntColumn{};
-    m_old_propagation = IntColumn{};
-#ifdef ESPRESSO_ROTATION
-    m_old_rotation = Uint8Column{};
-#endif
-#ifdef ESPRESSO_EXTERNAL_FORCES
-    m_old_ext_flag = Uint8Column{};
-#endif
-#ifdef ESPRESSO_MASS
-    m_old_mass = DoubleColumn{};
-#endif
-#ifdef ESPRESSO_ELECTROSTATICS
-    m_old_q = DoubleColumn{};
-#endif
-#ifdef ESPRESSO_DIPOLES
-    m_old_dipm = DoubleColumn{};
-#endif
-#ifdef ESPRESSO_ROTATIONAL_INERTIA
-    m_old_rinertia = Vector3dColumn{};
-#endif
-#ifdef ESPRESSO_LB_ELECTROHYDRODYNAMICS
-    m_old_mu_E = Vector3dColumn{};
-#endif
-#ifdef ESPRESSO_DIPOLE_FIELD_TRACKING
-    m_old_dip_fld = Vector3dColumn{};
-#endif
-#ifdef ESPRESSO_EXTERNAL_FORCES
-    m_old_ext_force = Vector3dColumn{};
-#ifdef ESPRESSO_ROTATION
-    m_old_ext_torque = Vector3dColumn{};
-#endif
-#endif
-#ifdef ESPRESSO_THERMOSTAT_PER_PARTICLE
-    m_old_gamma = GammaColumn{};
-#ifdef ESPRESSO_ROTATION
-    m_old_gamma_rot = GammaColumn{};
-#endif
-#endif
-    // Host parameter sidecars.
-#ifdef ESPRESSO_ENGINE
-    m_swimming.clear();
-    m_old_swimming.clear();
-#endif
-#ifdef ESPRESSO_THERMAL_STONER_WOHLFARTH
-    m_magnetodynamics.clear();
-    m_old_magnetodynamics.clear();
-#endif
-#ifdef ESPRESSO_VIRTUAL_SITES_RELATIVE
-    m_vs_relative.clear();
-    m_old_vs_relative.clear();
-#endif
-    // Ragged host sidecars.
-    m_bonds_sidecar.clear();
-    m_old_bonds_sidecar.clear();
-#ifdef ESPRESSO_EXCLUSIONS
-    m_exclusions_sidecar.clear();
-    m_old_exclusions_sidecar.clear();
-#endif
-    m_number_of_local_particles = 0u;
-    m_number_of_ghost_particles = 0u;
-    m_pending_removal.clear();
-    m_pending_removal_count = 0u;
-    m_dirty = true;
-  }
 
   // -- observable columns ---------------------------------------------------
   VectorReference force_reference(int const row) {
@@ -680,6 +527,10 @@ private:
     return sidecar[static_cast<std::size_t>(row)];
   }
 
+  /** Keeps Kokkos initialized while the columns hold allocations. Declared
+   *  before the columns, so destruction releases it after them. */
+  std::shared_ptr<KokkosHandle> m_kokkos_handle;
+
   std::size_t m_number_of_local_particles = 0u;
   std::size_t m_number_of_ghost_particles = 0u;
   bool m_dirty = false;
@@ -858,4 +709,9 @@ private:
 #ifdef ESPRESSO_EXCLUSIONS
   std::vector<Utils::compact_vector<int>> m_old_exclusions_sidecar;
 #endif
+
+  /** Second reference to the runtime of @c m_kokkos_handle. Declared after
+   *  the columns, so a move assignment replaces it only after the previous
+   *  columns are released. */
+  std::shared_ptr<KokkosHandle> m_kokkos_handle_until_assigned;
 };

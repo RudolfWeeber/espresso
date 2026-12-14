@@ -103,8 +103,6 @@ ParticleStore fetch_cache_store;
 int fetch_cache_store_next_row = -1;
 /** Capacity @ref fetch_cache_store was built with in the current epoch. */
 std::size_t fetch_cache_store_capacity = 0u;
-/** Keeps Kokkos alive while @c fetch_cache_store holds Views. */
-std::shared_ptr<KokkosHandle> fetch_cache_store_kokkos_handle;
 
 /** Number of store rows allocated per invalidation epoch. */
 std::size_t fetch_cache_store_capacity_target() {
@@ -114,17 +112,13 @@ std::size_t fetch_cache_store_capacity_target() {
 
 /** Release the snapshot store; must be paired with cache invalidation. */
 void reset_fetch_cache_store() {
-  fetch_cache_store.release_columns();
+  fetch_cache_store = ParticleStore{};
   fetch_cache_store_next_row = -1;
   fetch_cache_store_capacity = 0u;
-  // Release the handle too, otherwise Kokkos::finalize() would run during
-  // static teardown before the store static is destroyed.
-  fetch_cache_store_kokkos_handle.reset();
 }
 
 /** Allocate the store for a fresh epoch. */
 void build_fetch_cache_store() {
-  fetch_cache_store_kokkos_handle = ::kokkos_handle;
   fetch_cache_store_capacity = fetch_cache_store_capacity_target();
   fetch_cache_store.allocate_rows(fetch_cache_store_capacity, 0u);
   fetch_cache_store_next_row = 0;

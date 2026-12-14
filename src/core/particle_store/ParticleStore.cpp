@@ -20,6 +20,7 @@
 #include "particle_store/ParticleStore.hpp"
 
 #include "Particle.hpp"
+#include "communication.hpp"
 
 #include <utils/Vector.hpp>
 #include <utils/quaternion.hpp>
@@ -124,6 +125,11 @@ void ParticleStore::allocate_rows(std::size_t const number_of_local_particles,
 void ParticleStore::swap_and_grow_generations(
     std::size_t const number_of_local_particles,
     std::size_t const number_of_ghost_particles) {
+  if (not m_kokkos_handle) {
+    m_kokkos_handle = ::kokkos_handle;
+    m_kokkos_handle_until_assigned = m_kokkos_handle;
+  }
+
   // After the swap, m_old_* holds the read source, m_* the write target.
   using std::swap;
   swap(m_force, m_old_force);
