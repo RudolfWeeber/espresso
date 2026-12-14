@@ -357,18 +357,58 @@ private:
    */
   void index_ghost_particles();
 
+  /** @brief A staged row and the new store row it is copied to. */
+  struct StagedCopy {
+    ParticleStore *source_store;
+    int source_row;
+    int destination_row;
+  };
+
+  /** @brief Row layout of the next store rebuild. */
+  struct StoreRebuildPlan {
+    /** Old row per new row, or -1 for staged rows. */
+    std::vector<int> permutation;
+    /** New @c (offset, count) per cell, in @c for_each_store_cell order. */
+    std::vector<std::pair<std::size_t, std::size_t>> cell_ranges;
+    /** Staged rows with a source row; new ghost rows have none. */
+    std::vector<StagedCopy> staged_copies;
+    /** Number of new rows in local cells. */
+    std::size_t number_of_local_rows = 0u;
+  };
+
   /**
-   * @brief Build the resort permutation over surviving store rows.
+   * @brief Visit the local cells, then the ghost cells.
    *
-   * Visits local cells, then ghost cells; per cell the surviving rows
-   * (skipping pending removals), then the staged rows.
-   *
-   * @param permutation Old row per new row, or -1 for staged/new ghost rows.
-   * @param cell_ranges New @c (offset, count) per cell, in the same order.
+   * This is the order of the cell ranges in the store.
    */
-  void build_resort_permutation(
-      std::vector<int> &permutation,
-      std::vector<std::pair<std::size_t, std::size_t>> &cell_ranges) const;
+  void for_each_store_cell(auto &&f) const {
+    for (auto *cell : decomposition().local_cells()) {
+      f(*cell);
+    }
+    for (auto *cell : decomposition().ghost_cells()) {
+      f(*cell);
+    }
+  }
+
+  /**
+   * @brief Plan the next store rebuild.
+   *
+   * Per cell, in @c for_each_store_cell order, the surviving rows
+   * (skipping pending removals) are followed by the staged rows.
+   * Must run before the rebuild, which clears the pending-removal mask.
+   */
+  StoreRebuildPlan plan_store_rebuild() const;
+
+#ifdef ESPRESSO_ADDITIONAL_CHECKS
+  /** @brief Id each new row holds after the rebuild described by @p plan. */
+  std::vector<int>
+  expected_ids_after_rebuild(StoreRebuildPlan const &plan) const;
+  /**
+   * @brief Check the cell ranges and the row ids after a store rebuild.
+   * @throws std::runtime_error on the first mismatch.
+   */
+  void check_store_rebuild(std::vector<int> const &expected_ids) const;
+#endif
 
   /** @brief Grow the staging store to @p needed rows, keeping staged rows. */
   void ensure_staging_capacity(std::size_t needed);

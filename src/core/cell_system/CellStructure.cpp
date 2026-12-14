@@ -481,152 +481,114 @@ CellStructure::CellStructure(BoxGeometry const &box)
   mark_particle_store_dirty();
 }
 
-// Must run before permute_rebuild: reads the current pending-removal mask
-// and cell ranges.
-void CellStructure::build_resort_permutation(
-    std::vector<int> &permutation,
-    std::vector<std::pair<std::size_t, std::size_t>> &cell_ranges) const {
-  permutation.clear();
-  cell_ranges.clear();
-  auto const &store = m_particle_store;
-  auto emit_cells = [&permutation, &cell_ranges,
-                     &store](std::span<Cell *const> cells) {
-    for (auto const *cell : cells) {
-      auto const offset = permutation.size();
-      auto const raw_offset = cell->offset();
-      auto const raw_count = cell->count();
-      for (std::size_t k = 0u; k < raw_count; ++k) {
-        auto const old_row = static_cast<int>(raw_offset + k);
-        if (store.is_pending_removal(old_row)) {
-          continue;
-        }
-        permutation.push_back(old_row);
-      }
-      // Staged rows have no old row.
-      for (std::size_t k = 0u; k < cell->staged().size(); ++k) {
-        permutation.push_back(-1);
-      }
-      auto const count = permutation.size() - offset;
-      cell_ranges.emplace_back(offset, count);
+CellStructure::StoreRebuildPlan CellStructure::plan_store_rebuild() const {
+  StoreRebuildPlan plan;
+  auto const n_local_cells = decomposition().local_cells().size();
+  for_each_store_cell([&plan, n_local_cells](Cell const &cell) {
+    auto const offset = plan.permutation.size();
+    for (int const old_row : cell.rows()) {
+      plan.permutation.push_back(old_row);
     }
-  };
-  emit_cells(decomposition().local_cells());
-  emit_cells(decomposition().ghost_cells());
+    for (auto const &staged : cell.staged()) {
+      if (staged.source_store != nullptr) {
+        plan.staged_copies.push_back(
+            {staged.source_store, staged.source_row,
+             static_cast<int>(plan.permutation.size())});
+      }
+      plan.permutation.push_back(-1);
+    }
+    plan.cell_ranges.emplace_back(offset, plan.permutation.size() - offset);
+    if (plan.cell_ranges.size() == n_local_cells) {
+      plan.number_of_local_rows = plan.permutation.size();
+    }
+  });
+  return plan;
 }
+
+#ifdef ESPRESSO_ADDITIONAL_CHECKS
+std::vector<int>
+CellStructure::expected_ids_after_rebuild(StoreRebuildPlan const &plan) const {
+  auto const &store = m_particle_store;
+  auto const &permutation = plan.permutation;
+  std::vector<int> ids(permutation.size(), -1);
+  for (std::size_t new_row = 0u; new_row < permutation.size(); ++new_row) {
+    if (permutation[new_row] >= 0) {
+      ids[new_row] = store.id(permutation[new_row]);
+    }
+  }
+  for (auto const &copy : plan.staged_copies) {
+    ids[static_cast<std::size_t>(copy.destination_row)] =
+        copy.source_store->id(copy.source_row);
+  }
+  return ids;
+}
+
+void CellStructure::check_store_rebuild(
+    std::vector<int> const &expected_ids) const {
+  auto const &store = m_particle_store;
+  // The cell ranges must tile the store contiguously, without pending
+  // removals.
+  std::size_t expected_offset = 0u;
+  for_each_store_cell([&expected_offset](Cell const &cell) {
+    if (cell.offset() != expected_offset) {
+      throw std::runtime_error("resort cell range not contiguous");
+    }
+    if (cell.rows().size() != cell.count()) {
+      throw std::runtime_error("cell range size mismatch (a fresh rebuild "
+                               "must leave no pending-removed rows)");
+    }
+    expected_offset += cell.count();
+  });
+  if (expected_offset != store.number_of_particles()) {
+    throw std::runtime_error("resort cell ranges do not tile the store");
+  }
+  // The ids must match the ones planned before the rebuild.
+  if (expected_ids.size() != store.number_of_particles()) {
+    throw std::runtime_error(
+        "resort permutation size " + std::to_string(expected_ids.size()) +
+        " != store row count " + std::to_string(store.number_of_particles()));
+  }
+  for (std::size_t new_row = 0u; new_row < expected_ids.size(); ++new_row) {
+    auto const stored_id = store.id(static_cast<int>(new_row));
+    if (stored_id != expected_ids[new_row]) {
+      throw std::runtime_error("resort permutation id mismatch at new row " +
+                               std::to_string(new_row) +
+                               ": builder expected id " +
+                               std::to_string(expected_ids[new_row]) +
+                               " but store holds " + std::to_string(stored_id));
+    }
+  }
+}
+#endif
 
 void CellStructure::ensure_particle_store_synchronized() {
   if (not m_particle_store.is_dirty()) {
     return;
   }
-  // rows() excludes pending-removed rows.
-  auto cell_count = [](Cell const *cell) {
-    return cell->rows().size() + cell->staged().size();
-  };
-  std::size_t n_local = 0u;
-  for (auto const *cell : decomposition().local_cells()) {
-    n_local += cell_count(cell);
-  }
-  std::size_t n_ghost = 0u;
-  for (auto const *cell : decomposition().ghost_cells()) {
-    n_ghost += cell_count(cell);
-  }
-
-  // Step 1: build the permutation and the new cell ranges.
-  std::vector<int> permutation;
-  std::vector<std::pair<std::size_t, std::size_t>> cell_ranges;
-  build_resort_permutation(permutation, cell_ranges);
-  assert(permutation.size() == n_local + n_ghost);
-
+  auto const plan = plan_store_rebuild();
 #ifdef ESPRESSO_ADDITIONAL_CHECKS
-  // Expected id per new row, checked after the rebuild.
-  std::vector<int> debug_expected_ids;
-  debug_expected_ids.reserve(permutation.size());
-  {
-    auto const &store = m_particle_store;
-    auto capture_expected =
-        [&store, &debug_expected_ids](std::span<Cell *const> cells) {
-          for (auto const *cell : cells) {
-            auto const raw_offset = cell->offset();
-            auto const raw_count = cell->count();
-            for (std::size_t k = 0u; k < raw_count; ++k) {
-              auto const old_row = static_cast<int>(raw_offset + k);
-              if (store.is_pending_removal(old_row)) {
-                continue;
-              }
-              debug_expected_ids.push_back(store.id(old_row));
-            }
-            for (auto const &staged : cell->staged()) {
-              debug_expected_ids.push_back(
-                  staged.source_store != nullptr
-                      ? staged.source_store->id(staged.source_row)
-                      : -1);
-            }
-          }
-        };
-    capture_expected(decomposition().local_cells());
-    capture_expected(decomposition().ghost_cells());
-  }
+  auto const expected_ids = expected_ids_after_rebuild(plan);
 #endif
 
-  // Destination row of each staged entry, in build_resort_permutation order.
-  struct StagedCopy {
-    ParticleStore *source_store;
-    int source_row;
-    int destination_row;
-  };
-  std::vector<StagedCopy> staged_copies;
-  {
-    std::size_t new_row = 0u;
-    auto collect_staged = [this, &new_row,
-                           &staged_copies](std::span<Cell *const> cells) {
-      for (auto *cell : cells) {
-        auto const raw_offset = cell->offset();
-        auto const raw_count = cell->count();
-        for (std::size_t k = 0u; k < raw_count; ++k) {
-          if (not m_particle_store.is_pending_removal(
-                  static_cast<int>(raw_offset + k))) {
-            ++new_row;
-          }
-        }
-        for (auto const &staged : cell->staged()) {
-          if (staged.source_store != nullptr) {
-            staged_copies.push_back(StagedCopy{staged.source_store,
-                                               staged.source_row,
-                                               static_cast<int>(new_row)});
-          }
-          ++new_row;
-        }
-      }
-    };
-    collect_staged(decomposition().local_cells());
-    collect_staged(decomposition().ghost_cells());
-    assert(new_row == permutation.size());
-  }
+  // Move surviving rows, seed the others to defaults.
+  auto const n_total = plan.permutation.size();
+  m_particle_store.permute_rebuild(plan.permutation, plan.number_of_local_rows,
+                                   n_total - plan.number_of_local_rows);
 
-  // Step 2: move surviving rows, seed the others to defaults.
-  m_particle_store.permute_rebuild(permutation, n_local, n_ghost);
-
-  // Step 3: copy staged rows; new ghost rows stay at defaults.
-  for (auto const &copy : staged_copies) {
+  // Copy staged rows; new ghost rows stay at defaults.
+  for (auto const &copy : plan.staged_copies) {
     m_particle_store.copy_row(*copy.source_store, copy.source_row,
                               copy.destination_row);
   }
 
-  // Step 4: write the new ranges back onto the cells.
-  {
-    std::size_t range_index = 0u;
-    auto writeback = [&cell_ranges,
-                      &range_index](std::span<Cell *const> cells) {
-      for (auto *cell : cells) {
-        auto const &[offset, count] = cell_ranges[range_index++];
-        cell->set_range(offset, count);
-        cell->staged().clear();
-      }
-    };
-    writeback(decomposition().local_cells());
-    writeback(decomposition().ghost_cells());
-    assert(range_index == cell_ranges.size());
-  }
+  // Write the new ranges back onto the cells.
+  auto range = plan.cell_ranges.begin();
+  for_each_store_cell([&range](Cell &cell) {
+    auto const &[offset, count] = *range++;
+    cell.set_range(offset, count);
+    cell.staged().clear();
+  });
+  assert(range == plan.cell_ranges.end());
 
   // Staged rows must stay valid until this commit, so the staging store is
   // cleared here and not at the end of a resort.
@@ -635,66 +597,7 @@ void CellStructure::ensure_particle_store_synchronized() {
   rebuild_particle_index();
 
 #ifdef ESPRESSO_ADDITIONAL_CHECKS
-  // Each cell range must match the store and have no pending removals.
-  auto check_cell_rows = [this](std::span<Cell *const> cells) {
-    for (auto *cell : cells) {
-      auto const raw_offset = cell->offset();
-      auto const raw_count = cell->count();
-      std::size_t k = 0u;
-      for (auto const &p : cell->particles()) {
-        auto const row = static_cast<int>(raw_offset + k);
-        auto const stored_id = m_particle_store.id(row);
-        if (stored_id != p.id()) {
-          throw std::runtime_error(
-              "cell range id mismatch at position " + std::to_string(k) +
-              ": store.id(row) = " + std::to_string(stored_id) +
-              " but view id = " + std::to_string(p.id()));
-        }
-        ++k;
-      }
-      if (k != raw_count) {
-        throw std::runtime_error("cell range size mismatch (a fresh rebuild "
-                                 "must leave no pending-removed rows)");
-      }
-    }
-  };
-  check_cell_rows(decomposition().local_cells());
-  check_cell_rows(decomposition().ghost_cells());
-
-  // The ids must match the ones captured before the rebuild.
-  if (permutation.size() != m_particle_store.number_of_particles()) {
-    throw std::runtime_error(
-        "resort permutation size " + std::to_string(permutation.size()) +
-        " != store row count " +
-        std::to_string(m_particle_store.number_of_particles()));
-  }
-  for (std::size_t new_row = 0u; new_row < permutation.size(); ++new_row) {
-    auto const stored_id = m_particle_store.id(static_cast<int>(new_row));
-    if (stored_id != debug_expected_ids[new_row]) {
-      throw std::runtime_error("resort permutation id mismatch at new row " +
-                               std::to_string(new_row) +
-                               ": builder expected id " +
-                               std::to_string(debug_expected_ids[new_row]) +
-                               " but store holds " + std::to_string(stored_id));
-    }
-  }
-  // The cell ranges must tile the store contiguously.
-  {
-    std::size_t expected_offset = 0u;
-    auto check_ranges = [&expected_offset](std::span<Cell *const> cells) {
-      for (auto const *cell : cells) {
-        if (cell->offset() != expected_offset) {
-          throw std::runtime_error("resort cell range not contiguous");
-        }
-        expected_offset += cell->count();
-      }
-    };
-    check_ranges(decomposition().local_cells());
-    check_ranges(decomposition().ghost_cells());
-    if (expected_offset != m_particle_store.number_of_particles()) {
-      throw std::runtime_error("resort cell ranges do not tile the store");
-    }
-  }
+  check_store_rebuild(expected_ids);
 #endif
 }
 
