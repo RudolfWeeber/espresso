@@ -23,6 +23,8 @@
 
 #include "GpuParticleData.hpp"
 
+#include "BoxGeometry.hpp"
+#include "Particle.hpp"
 #include "cell_system/CellStructure.hpp"
 #include "communication.hpp"
 #include "cuda/CudaHostAllocator.hpp"
@@ -85,17 +87,30 @@ void save(Archive &ar, GpuParticleData::GpuParticle const &p, unsigned const) {
 
 BOOST_SERIALIZATION_SPLIT_FREE(GpuParticleData::GpuParticle)
 
+// Per-field conversions shared by the AoS and the SoA packers.
+static Utils::Vector3f gpu_position(BoxGeometry const &box, Particle const &p) {
+  return static_cast<Utils::Vector3f>(box.folded_position(p.pos()));
+}
+#ifdef ESPRESSO_ELECTROSTATICS
+static float gpu_charge(Particle const &p) { return static_cast<float>(p.q()); }
+#endif
+#ifdef ESPRESSO_DIPOLES
+static Utils::Vector3f gpu_dipole(Particle const &p) {
+  return static_cast<Utils::Vector3f>(p.calc_dip());
+}
+#endif
+
 static void pack_particles(ParticleRange const &particles,
                            GpuParticleData::GpuParticle *buffer) {
   auto const &box = *System::get_system().box_geo;
   std::size_t i = 0u;
   for (auto const &p : particles) {
-    buffer[i].p = static_cast<Utils::Vector3f>(box.folded_position(p.pos()));
+    buffer[i].p = gpu_position(box, p);
 #ifdef ESPRESSO_DIPOLES
-    buffer[i].dip = static_cast<Utils::Vector3f>(p.calc_dip());
+    buffer[i].dip = gpu_dipole(p);
 #endif
 #ifdef ESPRESSO_ELECTROSTATICS
-    buffer[i].q = static_cast<float>(p.q());
+    buffer[i].q = gpu_charge(p);
 #endif
     buffer[i].identity = p.id();
     i++;
@@ -107,25 +122,22 @@ void GpuParticleData::pack_particles_soa(
     [[maybe_unused]] std::span<float> charges,
     [[maybe_unused]] std::span<float> dipoles) const {
   auto const &box = *System::get_system().box_geo;
-  // Must stay bit-identical to pack_particles + the split kernels in the .cu
-  // file: same values, same float casts, same order.
   std::size_t i = 0u;
   for (auto const &p : particles) {
     if (not positions.empty()) {
-      auto const folded =
-          static_cast<Utils::Vector3f>(box.folded_position(p.pos()));
+      auto const folded = gpu_position(box, p);
       positions[3ul * i + 0ul] = folded[0u];
       positions[3ul * i + 1ul] = folded[1u];
       positions[3ul * i + 2ul] = folded[2u];
     }
 #ifdef ESPRESSO_ELECTROSTATICS
     if (not charges.empty()) {
-      charges[i] = static_cast<float>(p.q());
+      charges[i] = gpu_charge(p);
     }
 #endif
 #ifdef ESPRESSO_DIPOLES
     if (not dipoles.empty()) {
-      auto const dip = static_cast<Utils::Vector3f>(p.calc_dip());
+      auto const dip = gpu_dipole(p);
       dipoles[3ul * i + 0ul] = dip[0u];
       dipoles[3ul * i + 1ul] = dip[1u];
       dipoles[3ul * i + 2ul] = dip[2u];
