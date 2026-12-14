@@ -362,23 +362,21 @@ private:
     std::size_t number_of_local_rows = 0u;
   };
 
-  /**
-   * @brief Visit the local cells, then the ghost cells.
-   *
-   * This is the order of the cell ranges in the store.
-   */
+  /** @brief Visit the cells in @c store_cell order. */
   void for_each_store_cell(auto &&f) const {
-    for (auto *cell : decomposition().local_cells()) {
-      f(*cell);
-    }
-    for (auto *cell : decomposition().ghost_cells()) {
-      f(*cell);
+    auto const n_cells = number_of_store_cells();
+    for (std::size_t i = 0u; i < n_cells; ++i) {
+      f(*store_cell(i));
     }
   }
 
-  /** @brief Cell @p index in @c for_each_store_cell order. */
+  /**
+   * @brief Cell @p index: the local cells, then the ghost cells.
+   *
+   * This is the order of the cell ranges in the store.
+   */
   Cell *store_cell(std::size_t index) const;
-  /** @brief Number of cells visited by @c for_each_store_cell. */
+  /** @brief Number of local and ghost cells. */
   std::size_t number_of_store_cells() const;
 
   /**

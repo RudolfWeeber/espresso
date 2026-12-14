@@ -588,11 +588,15 @@ CellStructure::StoreRebuildPlan CellStructure::plan_store_rebuild() const {
 
 #ifdef ESPRESSO_ADDITIONAL_CHECKS
   // The store permutation requires distinct source rows.
-  std::vector<int> old_rows;
-  std::ranges::copy_if(plan.permutation, std::back_inserter(old_rows),
-                       [](int const old_row) { return old_row >= 0; });
-  std::ranges::sort(old_rows);
-  assert(std::ranges::adjacent_find(old_rows) == old_rows.end());
+  run_rank_local_check([&plan] {
+    std::vector<int> old_rows;
+    std::ranges::copy_if(plan.permutation, std::back_inserter(old_rows),
+                         [](int const old_row) { return old_row >= 0; });
+    std::ranges::sort(old_rows);
+    if (std::ranges::adjacent_find(old_rows) != old_rows.end()) {
+      throw std::runtime_error("store rebuild plan repeats a source row");
+    }
+  });
 #endif
   return plan;
 }
