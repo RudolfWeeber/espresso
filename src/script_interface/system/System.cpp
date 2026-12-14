@@ -401,7 +401,7 @@ static void rotate_system(CellStructure &cell_structure, double phi,
 
   for (auto const &p : particles) {
     if (not p.is_virtual()) {
-      local_com += p.mass() * Utils::Vector3d(p.pos());
+      local_com += p.mass() * p.pos();
       local_mass += p.mass();
     }
   }

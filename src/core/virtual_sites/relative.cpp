@@ -50,8 +50,7 @@ static auto connection_vector(Particle const &p_ref, Particle const &p_vs) {
   // of the real particle with the quaternion of the virtual particle, which
   // specifies the relative orientation.
   auto const director = Utils::convert_quaternion_to_director(
-                            Utils::Quaternion<double>(p_ref.quat()) *
-                            p_vs.vs_relative().rel_orientation)
+                            p_ref.quat() * p_vs.vs_relative().rel_orientation)
                             .normalize();
 
   return p_vs.vs_relative().distance * director;
@@ -70,7 +69,7 @@ static Utils::Vector3d velocity(Particle const &p_ref, Particle const &p_vs) {
   auto const omega_space_frame =
       convert_vector_body_to_space(p_ref.quat(), p_ref.omega());
   // Obtain velocity from v = v_real particle + omega_real_particle * director
-  return vector_product(omega_space_frame, d) + Utils::Vector3d(p_ref.v());
+  return vector_product(omega_space_frame, d) + p_ref.v();
 }
 
 std::optional<Particle> get_reference_particle(CellStructure &cell_structure,
@@ -147,7 +146,7 @@ void vs_relative_update_particles(CellStructure &cell_structure,
       VectorReference pos = p.pos();
       IntegerVectorReference img = p.image_box();
       img = p_ref.image_box();
-      pos = Utils::Vector3d(p_ref.pos()) + connection_vector(p_ref, p);
+      pos = p_ref.pos() + connection_vector(p_ref, p);
       p.v() = velocity(p_ref, p);
 
       if (box_geo.type() == BoxType::LEES_EDWARDS) {

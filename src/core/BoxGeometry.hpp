@@ -320,6 +320,18 @@ public:
   }
 
   /**
+   * @brief Get the minimum-image vector between two coordinates.
+   *
+   * Non-template overload, so that arguments which convert to
+   * @c Utils::Vector3d, such as particle position references, are accepted.
+   */
+  ESPRESSO_ATTR_ALWAYS_INLINE inline Utils::Vector3d
+  get_mi_vector(Utils::Vector3d const &a,
+                Utils::Vector3d const &b) const noexcept {
+    return get_mi_vector<double>(a, b);
+  }
+
+  /**
    * @brief Get the squared minimum-image distance between two coordinates.
    *
    * Equivalent to <tt>get_mi_vector(a, b).norm2()</tt>, but for cuboid

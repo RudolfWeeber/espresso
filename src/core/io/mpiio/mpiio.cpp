@@ -247,12 +247,12 @@ void mpi_mpiio_common_write(std::string const &prefix, unsigned fields,
     *id_it = p.id();
     ++id_it;
     if (fields & MPIIO_OUT_POS) {
-      auto const pos = Utils::Vector3d(p.pos());
+      Utils::Vector3d const pos = p.pos();
       std::copy_n(std::begin(pos), 3u, pos_it);
       pos_it += 3u;
     }
     if (fields & MPIIO_OUT_VEL) {
-      auto const vel_p = Utils::Vector3d(p.v());
+      Utils::Vector3d const vel_p = p.v();
       std::copy_n(std::begin(vel_p), 3u, vel_it);
       vel_it += 3u;
     }

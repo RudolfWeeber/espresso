@@ -107,14 +107,12 @@ static bool calculate_positional_correction(
     RigidBond const &ia_params, BoxGeometry const &box_geo, Particle &p1,
     Particle &p2, int bond_id,
     std::vector<Utils::Vector9d> &rigid_bond_virial) {
-  auto const r_ij = box_geo.get_mi_vector(Utils::Vector3d(p1.pos()),
-                                          Utils::Vector3d(p2.pos()));
+  auto const r_ij = box_geo.get_mi_vector(p1.pos(), p2.pos());
   auto const r_ij2 = r_ij.norm2();
 
   if (std::abs(1.0 - r_ij2 / ia_params.d2) > ia_params.p_tol) {
     auto const r_ij_t =
-        box_geo.get_mi_vector(Utils::Vector3d(p1.pos_last_time_step()),
-                              Utils::Vector3d(p2.pos_last_time_step()));
+        box_geo.get_mi_vector(p1.pos_last_time_step(), p2.pos_last_time_step());
     auto const r_ij_dot = r_ij_t * r_ij;
     auto const G =
         0.50 * (ia_params.d2 - r_ij2) / r_ij_dot / (p1.mass() + p2.mass());
@@ -243,8 +241,7 @@ static bool calculate_velocity_correction(RigidBond const &ia_params,
                                           BoxGeometry const &box_geo,
                                           Particle &p1, Particle &p2) {
   auto const v_ij = Utils::Vector3d(p1.v()) - Utils::Vector3d(p2.v());
-  auto const r_ij = box_geo.get_mi_vector(Utils::Vector3d(p1.pos()),
-                                          Utils::Vector3d(p2.pos()));
+  auto const r_ij = box_geo.get_mi_vector(p1.pos(), p2.pos());
 
   auto const v_proj = v_ij * r_ij;
   if (std::abs(v_proj) > ia_params.v_tol) {

@@ -1106,9 +1106,7 @@ bool CellStructure::check_resort_required(
   auto const lim = Utils::sqr(m_verlet_skin / 2.) - additional_offset.norm2();
 
   auto add_partial = [lim](bool &result, Particle const &p) {
-    if ((Utils::Vector3d(p.pos()) -
-         Utils::Vector3d(p.pos_at_last_verlet_update()))
-            .norm2() > lim) {
+    if ((p.pos() - p.pos_at_last_verlet_update()).norm2() > lim) {
       result = true;
     }
   };
