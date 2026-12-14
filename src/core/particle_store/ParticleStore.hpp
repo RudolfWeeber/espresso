@@ -345,7 +345,6 @@ public:
   Utils::Vector3d rattle_correction_value(int const row) const {
     return column_value(m_rattle_correction, row);
   }
-  auto rattle_correction_view() { return m_rattle_correction.view_host(); }
 #endif
 
   // -- state columns --------------------------------------------------------
@@ -406,16 +405,6 @@ public:
 #ifdef ESPRESSO_ROTATION
   auto quaternion_view() { return m_quaternion.view_host(); }
 #endif
-  auto position_at_last_verlet_update_view() {
-    return m_position_at_last_verlet_update.view_host();
-  }
-#ifdef ESPRESSO_BOND_CONSTRAINT
-  auto position_last_time_step_view() {
-    return m_position_last_time_step.view_host();
-  }
-#endif
-  auto lees_edwards_offset_view() { return m_lees_edwards_offset.view_host(); }
-  auto lees_edwards_flag_view() { return m_lees_edwards_flag.view_host(); }
 
   // -- momentum columns -----------------------------------------------------
   VectorReference velocity_reference(int const row) {
@@ -444,14 +433,12 @@ public:
   auto mol_id_view() { return m_mol_id.view_host(); }
   int &type(int const row) { return scalar_reference(m_type, row); }
   int type(int const row) const { return scalar_value(m_type, row); }
-  auto type_view() { return m_type.view_host(); }
   int &propagation(int const row) {
     return scalar_reference(m_propagation, row);
   }
   int propagation(int const row) const {
     return scalar_value(m_propagation, row);
   }
-  auto propagation_view() { return m_propagation.view_host(); }
 
 #ifdef ESPRESSO_ROTATION
   std::uint8_t &rotation(int const row) {
@@ -485,7 +472,6 @@ public:
 #ifdef ESPRESSO_DIPOLES
   double &dipm(int const row) { return scalar_reference(m_dipm, row); }
   double dipm(int const row) const { return scalar_value(m_dipm, row); }
-  auto dipm_view() { return m_dipm.view_host(); }
 #endif
 
 #ifdef ESPRESSO_ROTATIONAL_INERTIA
@@ -504,7 +490,6 @@ public:
   Utils::Vector3d mu_E_value(int const row) const {
     return column_value(m_mu_E, row);
   }
-  auto mu_E_view() { return m_mu_E.view_host(); }
 #endif
 #ifdef ESPRESSO_DIPOLE_FIELD_TRACKING
   VectorReference dip_fld_reference(int const row) {
@@ -513,7 +498,6 @@ public:
   Utils::Vector3d dip_fld_value(int const row) const {
     return column_value(m_dip_fld, row);
   }
-  auto dip_fld_view() { return m_dip_fld.view_host(); }
 #endif
 #ifdef ESPRESSO_EXTERNAL_FORCES
   VectorReference ext_force_reference(int const row) {
@@ -522,7 +506,6 @@ public:
   Utils::Vector3d ext_force_value(int const row) const {
     return column_value(m_ext_force, row);
   }
-  auto ext_force_view() { return m_ext_force.view_host(); }
 #ifdef ESPRESSO_ROTATION
   VectorReference ext_torque_reference(int const row) {
     return column_reference(m_ext_torque, row);
@@ -530,7 +513,6 @@ public:
   Utils::Vector3d ext_torque_value(int const row) const {
     return column_value(m_ext_torque, row);
   }
-  auto ext_torque_view() { return m_ext_torque.view_host(); }
 #endif
 #endif
 
@@ -578,9 +560,6 @@ public:
   auto dummy_quaternion_view() { return QuaternionColumn{}.view_host(); }
   auto dummy_scalar_view() { return ScalarColumn{}.view_host(); }
   auto dummy_uint8_view() { return Uint8Column{}.view_host(); }
-#ifdef ESPRESSO_THERMOSTAT_PER_PARTICLE
-  auto dummy_gamma_view() { return GammaColumn{}.view_host(); }
-#endif
 
   // -- host parameter sidecars ----------------------------------------------
   // Cold PODs in std::vector, indexed by row, rebuilt like the columns.
