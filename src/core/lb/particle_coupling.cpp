@@ -207,7 +207,7 @@ Utils::Vector3d ParticleCoupling::get_noise_term(Particle const &p) const {
   return m_noise_pref_wo_gamma * Utils::hadamard_product(sqrt(gamma), noise);
 }
 
-void ParticleCoupling::kernel(std::vector<Particle *> const &particles) {
+void ParticleCoupling::kernel(std::span<Particle> particles) {
   if (particles.empty()) {
     return;
   }
@@ -223,8 +223,7 @@ void ParticleCoupling::kernel(std::vector<Particle *> const &particles) {
   std::vector<Utils::Vector3d> force_coupling_forces;
   std::vector<uint8_t> positions_force_coupling_counter;
   std::vector<Particle *> coupled_particles;
-  for (auto ptr : particles) {
-    auto &p = *ptr;
+  for (auto &p : particles) {
     auto span_size = uint8_t{1u};
     auto const folded_pos = m_box_geo.folded_position(p.pos());
     if (in_box(folded_pos, fully_inside_lower, fully_inside_upper)) {
@@ -256,7 +255,7 @@ void ParticleCoupling::kernel(std::vector<Particle *> const &particles) {
       positions_force_coupling.erase(positions_force_coupling.end() - span_size,
                                      positions_force_coupling.end());
     } else {
-      coupled_particles.emplace_back(ptr);
+      coupled_particles.emplace_back(&p);
       positions_force_coupling_counter.emplace_back(span_size);
     }
   }
@@ -367,11 +366,8 @@ void System::System::lb_couple_particles() {
                                   get_time_step()};
     LB::CouplingBookkeeping bookkeeping{*cell_structure};
     lb.ghost_communication_vel();
-    // local_particles()/ghost_particles() hand out transient cached views, so
-    // storing `&p` from the loop would dangle after the next increment.
-    // Snapshot each coupled particle's view into a stable owning buffer (the
-    // view still aliases the store row, so force writes through it land in the
-    // column) and pass pointers into that buffer to the kernel.
+    // local_particles()/ghost_particles() hand out transient views; the
+    // copies alias the store rows, so the kernel's force writes land there.
     std::vector<Particle> coupled_views{};
     for (auto const *particle_range : {&real_particles, &ghost_particles}) {
       for (auto &p : *particle_range) {
@@ -384,11 +380,6 @@ void System::System::lb_couple_particles() {
         }
       }
     }
-    std::vector<Particle *> particles{};
-    particles.reserve(coupled_views.size());
-    for (auto &view : coupled_views) {
-      particles.emplace_back(&view);
-    }
-    coupling.kernel(particles);
+    coupling.kernel(coupled_views);
   }
 }

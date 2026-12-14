@@ -33,6 +33,13 @@
 /** Result of @c fetch_particles: particle views and a reference range
  *  into them. Must outlive the use of @c refs. */
 struct FetchedParticles {
+  FetchedParticles() = default;
+  // A copy of refs would point into the source's owned views.
+  FetchedParticles(FetchedParticles const &) = delete;
+  FetchedParticles &operator=(FetchedParticles const &) = delete;
+  FetchedParticles(FetchedParticles &&) = default;
+  FetchedParticles &operator=(FetchedParticles &&) = default;
+
   std::vector<Particle> owned;
   Observables::ParticleReferenceRange refs;
 };

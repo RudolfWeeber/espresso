@@ -33,6 +33,7 @@
 #include <utils/math/sqr.hpp>
 
 #include <cmath>
+#include <span>
 #include <unordered_set>
 #include <vector>
 
@@ -99,7 +100,7 @@ public:
   }
 
   Utils::Vector3d get_noise_term(Particle const &p) const;
-  void kernel(std::vector<Particle *> const &particles);
+  void kernel(std::span<Particle> particles);
 };
 
 /**
