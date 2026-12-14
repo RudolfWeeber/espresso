@@ -12,10 +12,9 @@ Since basically all major parts of the main MD integration have to
 access the particle data, efficient access to the particle data is
 crucial for a fast MD code. Therefore the particle data needs some more
 elaborate organization, which will be presented here. A particle itself
-is represented by a structure (``Particle``) consisting of several
-substructures (e.g. ``ParticlePosition``, ``ParticleForce`` or
-``ParticleProperties``), which in turn represent basic physical properties
-such as position, force or charge. The particles are organized in one or
+is represented by a lightweight view (``Particle``) of one row in an
+array-based particle store (``ParticleStore``), whose columns hold basic
+physical properties such as position, force or charge. The particles are organized in one or
 more particle lists on each node, called ``CellPList``. The cells are
 arranged by several possible systems, as described in :ref:`Cell systems`.
 A cell system defines a way the particles are stored in |es|, i.e.

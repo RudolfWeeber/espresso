@@ -47,188 +47,6 @@ constexpr inline bool get_nth_bit(uint8_t const bitfield,
 
 // The cold parameter PODs are defined in particle_store/ParticleParameters.hpp.
 
-/** Properties of a particle which are not supposed to
- *  change during the integration, but have to be known
- *  for all ghosts. Ghosts are particles which are
- *  needed in the interaction calculation, but are just copies of
- *  particles stored on different nodes.
- *
- *  Not a member of @ref Particle; the data lives in @ref ParticleStore.
- *  Call sites use it to name field types.
- */
-struct ParticleProperties {
-  /** unique identifier for the particle. */
-  int identity = -1;
-  /** Molecule identifier. */
-  int mol_id = 0;
-  /** particle type, used for non-bonded interactions. */
-  int type = 0;
-  /** which propagation schemes should be applied to the particle **/
-  int propagation = PropagationMode::SYSTEM_DEFAULT;
-
-#ifdef ESPRESSO_ROTATION
-  /** Bitfield for the particle axes of rotation.
-   *  Values:
-   *  - 0: no rotation
-   *  - 1: allow rotation around the x axis
-   *  - 2: allow rotation around the y axis
-   *  - 4: allow rotation around the z axis
-   *  By default, the particle cannot rotate.
-   */
-  uint8_t rotation = static_cast<uint8_t>(0b000u);
-#else
-  /** Bitfield for the particle axes of rotation. Particle cannot rotate. */
-  static constexpr uint8_t rotation = static_cast<uint8_t>(0b000u);
-#endif
-
-#ifdef ESPRESSO_EXTERNAL_FORCES
-  /** Flag for fixed particle coordinates.
-   *  Values:
-   *  - 0: no fixed coordinates
-   *  - 1: fix translation along the x axis
-   *  - 2: fix translation along the y axis
-   *  - 4: fix translation along the z axis
-   */
-  uint8_t ext_flag = static_cast<uint8_t>(0b000u);
-#else  // ESPRESSO_EXTERNAL_FORCES
-  /** Bitfield for fixed particle coordinates. Coordinates cannot be fixed. */
-  static constexpr uint8_t ext_flag = static_cast<uint8_t>(0b000u);
-#endif // ESPRESSO_EXTERNAL_FORCES
-
-  /** particle mass */
-#ifdef ESPRESSO_MASS
-  double mass = 1.0;
-#else
-  constexpr static double mass{1.0};
-#endif
-
-  /** rotational inertia */
-#ifdef ESPRESSO_ROTATIONAL_INERTIA
-  Utils::Vector3d rinertia = {1., 1., 1.};
-#else
-  static constexpr Utils::Vector3d rinertia = {1., 1., 1.};
-#endif
-
-  /** charge. */
-#ifdef ESPRESSO_ELECTROSTATICS
-  double q = 0.0;
-#else
-  constexpr static double q{0.0};
-#endif
-
-#ifdef ESPRESSO_LB_ELECTROHYDRODYNAMICS
-  /** electrophoretic mobility times E-field: mu_0 * E */
-  Utils::Vector3d mu_E = {0., 0., 0.};
-#endif
-
-#ifdef ESPRESSO_DIPOLES
-  /** dipole moment (absolute value) */
-  double dipm = 0.;
-#endif
-
-#ifdef ESPRESSO_DIPOLE_FIELD_TRACKING
-  /** total dipole field */
-  Utils::Vector3d dip_fld = {0., 0., 0.};
-#endif
-
-#ifdef ESPRESSO_VIRTUAL_SITES_RELATIVE
-  /** @see ::VirtualSitesRelativeParameters */
-  using VirtualSitesRelativeParameters = ::VirtualSitesRelativeParameters;
-  VirtualSitesRelativeParameters vs_relative;
-#endif // ESPRESSO_VIRTUAL_SITES_RELATIVE
-
-#ifdef ESPRESSO_THERMOSTAT_PER_PARTICLE
-/** Friction coefficient for translation */
-#ifndef ESPRESSO_PARTICLE_ANISOTROPY
-  double gamma = -1.;
-#else
-  Utils::Vector3d gamma = {-1., -1., -1.};
-#endif // ESPRESSO_PARTICLE_ANISOTROPY
-#ifdef ESPRESSO_ROTATION
-/** Friction coefficient for rotation */
-#ifndef ESPRESSO_PARTICLE_ANISOTROPY
-  double gamma_rot = -1.;
-#else
-  Utils::Vector3d gamma_rot = {-1., -1., -1.};
-#endif // ESPRESSO_PARTICLE_ANISOTROPY
-#endif // ESPRESSO_ROTATION
-#endif // ESPRESSO_THERMOSTAT_PER_PARTICLE
-
-#ifdef ESPRESSO_EXTERNAL_FORCES
-  /** External force. */
-  Utils::Vector3d ext_force = {0., 0., 0.};
-#ifdef ESPRESSO_ROTATION
-  /** External torque in lab frame. */
-  Utils::Vector3d ext_torque = {0., 0., 0.};
-#endif // ESPRESSO_ROTATION
-#endif // ESPRESSO_EXTERNAL_FORCES
-
-#ifdef ESPRESSO_ENGINE
-  ParticleParametersSwimming swim;
-#endif
-
-#ifdef ESPRESSO_THERMAL_STONER_WOHLFARTH
-  ThermalStonerWohlfarthParameters magnetodynamics;
-#endif
-
-  template <class Archive> void serialize(Archive &ar, long int /* version */) {
-    ar & identity;
-    ar & mol_id;
-    ar & type;
-    ar & propagation;
-#ifdef ESPRESSO_MASS
-    ar & mass;
-#endif
-#ifdef ESPRESSO_ROTATIONAL_INERTIA
-    ar & rinertia;
-#endif
-#ifdef ESPRESSO_ROTATION
-    ar & rotation;
-#endif
-#ifdef ESPRESSO_ELECTROSTATICS
-    ar & q;
-#endif
-#ifdef ESPRESSO_LB_ELECTROHYDRODYNAMICS
-    ar & mu_E;
-#endif
-#ifdef ESPRESSO_DIPOLES
-    ar & dipm;
-#endif
-#ifdef ESPRESSO_DIPOLE_FIELD_TRACKING
-    ar & dip_fld;
-#endif
-#ifdef ESPRESSO_VIRTUAL_SITES_RELATIVE
-    ar & vs_relative;
-#endif
-#ifdef ESPRESSO_THERMOSTAT_PER_PARTICLE
-    ar & gamma;
-#ifdef ESPRESSO_ROTATION
-    ar & gamma_rot;
-#endif
-#endif // ESPRESSO_THERMOSTAT_PER_PARTICLE
-#ifdef ESPRESSO_EXTERNAL_FORCES
-    ar & ext_flag;
-    ar & ext_force;
-#ifdef ESPRESSO_ROTATION
-    ar & ext_torque;
-#endif
-#endif // ESPRESSO_EXTERNAL_FORCES
-#ifdef ESPRESSO_ENGINE
-    ar & swim;
-#endif
-#ifdef ESPRESSO_THERMAL_STONER_WOHLFARTH
-    ar & magnetodynamics;
-#endif
-  }
-};
-
-/** Positional information on a particle. Information that is
- *  communicated to calculate interactions with ghost particles.
- *  The data lives in @ref ParticleStore; this struct is a documentation
- *  anchor for ghosts.hpp.
- */
-struct ParticlePosition {};
-
 /** Force information on a particle. Forces of ghost particles are
  *  collected and added up to the force of the original particle.
  */
@@ -272,20 +90,6 @@ struct ParticleForce {
 #endif
   }
 };
-
-/** Momentum information on a particle. Information communicated to calculate
- *  velocity-dependent interactions with ghost particles.
- *  The data lives in @ref ParticleStore; this struct is a documentation
- *  anchor for ghosts.hpp.
- */
-struct ParticleMomentum {};
-
-#ifdef ESPRESSO_BOND_CONSTRAINT
-/** Position/velocity RATTLE correction. The data lives in
- *  @ref ParticleStore; this struct is a documentation anchor for ghosts.hpp.
- */
-struct ParticleRattle {};
-#endif
 
 /** @brief Non-owning view of one particle stored in a @ref ParticleStore.
  *
@@ -756,13 +560,7 @@ public:
 static_assert(sizeof(Particle) <= 2u * sizeof(void *),
               "Particle must be a two-word view (store pointer + row)");
 
-BOOST_CLASS_IMPLEMENTATION(ParticleProperties, object_serializable)
-BOOST_CLASS_IMPLEMENTATION(ParticlePosition, object_serializable)
-BOOST_CLASS_IMPLEMENTATION(ParticleMomentum, object_serializable)
 BOOST_CLASS_IMPLEMENTATION(ParticleForce, object_serializable)
-#ifdef ESPRESSO_BOND_CONSTRAINT
-BOOST_CLASS_IMPLEMENTATION(ParticleRattle, object_serializable)
-#endif
 #ifdef ESPRESSO_ENGINE
 BOOST_CLASS_IMPLEMENTATION(ParticleParametersSwimming, object_serializable)
 #endif
@@ -771,8 +569,7 @@ BOOST_CLASS_IMPLEMENTATION(ThermalStonerWohlfarthParameters,
                            object_serializable)
 #endif
 #ifdef ESPRESSO_VIRTUAL_SITES_RELATIVE
-BOOST_CLASS_IMPLEMENTATION(decltype(ParticleProperties::vs_relative),
-                           object_serializable)
+BOOST_CLASS_IMPLEMENTATION(VirtualSitesRelativeParameters, object_serializable)
 #endif
 
 #ifdef ESPRESSO_ENGINE
@@ -781,13 +578,7 @@ BOOST_IS_BITWISE_SERIALIZABLE(ParticleParametersSwimming)
 #ifdef ESPRESSO_THERMAL_STONER_WOHLFARTH
 BOOST_IS_BITWISE_SERIALIZABLE(ThermalStonerWohlfarthParameters)
 #endif
-BOOST_IS_BITWISE_SERIALIZABLE(ParticleProperties)
-BOOST_IS_BITWISE_SERIALIZABLE(ParticlePosition)
-BOOST_IS_BITWISE_SERIALIZABLE(ParticleMomentum)
 BOOST_IS_BITWISE_SERIALIZABLE(ParticleForce)
-#ifdef ESPRESSO_BOND_CONSTRAINT
-BOOST_IS_BITWISE_SERIALIZABLE(ParticleRattle)
-#endif
 #ifdef ESPRESSO_VIRTUAL_SITES_RELATIVE
-BOOST_IS_BITWISE_SERIALIZABLE(decltype(ParticleProperties::vs_relative))
+BOOST_IS_BITWISE_SERIALIZABLE(VirtualSitesRelativeParameters)
 #endif

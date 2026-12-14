@@ -87,8 +87,8 @@ struct ComInfo {
   }
 };
 
-using ParticleId = decltype(ParticleProperties::identity);
-using MoleculeId = decltype(ParticleProperties::mol_id);
+using ParticleId = int;
+using MoleculeId = int;
 
 static bool is_vs_com(Particle const &p) {
   return p.propagation() & PropagationMode::TRANS_VS_CENTER_OF_MASS;

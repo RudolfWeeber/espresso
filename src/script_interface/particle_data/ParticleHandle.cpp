@@ -519,7 +519,7 @@ ParticleHandle::ParticleHandle() {
        }},
       {"vs_relative",
        [this](Variant const &value) {
-         ParticleProperties::VirtualSitesRelativeParameters vs_relative{};
+         VirtualSitesRelativeParameters vs_relative{};
          try {
            auto const array = get_value<std::vector<Variant>>(value);
            if (array.size() != 3) {

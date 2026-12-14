@@ -72,40 +72,6 @@ BOOST_AUTO_TEST_CASE(comparison) {
 
 namespace Utils {
 template <>
-struct is_statically_serializable<ParticleProperties> : std::true_type {};
-} // namespace Utils
-
-BOOST_AUTO_TEST_CASE(properties_serialization) {
-  auto const expected_size =
-      Utils::MemcpyOArchive::packing_size<ParticleProperties>();
-
-  BOOST_CHECK_LE(expected_size, sizeof(ParticleProperties));
-
-  std::vector<char> buf(expected_size);
-
-  auto prop = ParticleProperties{};
-  prop.identity = 1234;
-
-  {
-    auto oa = Utils::MemcpyOArchive{buf};
-
-    oa << prop;
-
-    BOOST_CHECK_EQUAL(oa.bytes_written(), expected_size);
-  }
-
-  {
-    auto ia = Utils::MemcpyIArchive{buf};
-    ParticleProperties out;
-
-    ia >> out;
-    BOOST_CHECK_EQUAL(ia.bytes_read(), expected_size);
-    BOOST_CHECK_EQUAL(out.identity, prop.identity);
-  }
-}
-
-namespace Utils {
-template <>
 struct is_statically_serializable<ParticleForce> : std::true_type {};
 } // namespace Utils
 
@@ -161,10 +127,6 @@ BOOST_AUTO_TEST_CASE(force_constructors) {
     check_particle_force(out, pf);
   }
 }
-
-// ParticleRattle is an empty type anchor; the correction Vector3d lives in a
-// ParticleStore observable column. The correction round-trip is exercised by
-// the store column tests (ParticleStore_test.cpp) and the RATTLE ghost path.
 
 #ifdef ESPRESSO_THERMAL_STONER_WOHLFARTH
 
@@ -282,5 +244,5 @@ BOOST_AUTO_TEST_CASE(particle_bitfields) {
 
   static_assert(
       std::is_same_v<std::underlying_type_t<PropagationMode::PropagationMode>,
-                     decltype(ParticleProperties::propagation)>);
+                     std::remove_cvref_t<decltype(Particle{}.propagation())>>);
 }

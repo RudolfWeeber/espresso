@@ -33,16 +33,16 @@
 /** Transfer data classes, for the ghost-communication engine */
 enum : unsigned {
   GHOSTTRANS_NONE = 0u,
-  /// transfer \ref ParticleProperties
+  /// transfer the particle parameters (id, type, mass, charge, ...)
   GHOSTTRANS_PROPRTS = 1u,
-  /// transfer \ref ParticlePosition
+  /// transfer the particle positions and orientations
   GHOSTTRANS_POSITION = 2u,
-  /// transfer \ref ParticleMomentum
+  /// transfer the particle velocities
   GHOSTTRANS_MOMENTUM = 8u,
   /// transfer \ref ParticleForce
   GHOSTTRANS_FORCE = 16u,
 #ifdef ESPRESSO_BOND_CONSTRAINT
-  /// transfer \ref ParticleRattle
+  /// transfer the RATTLE position/velocity corrections
   GHOSTTRANS_RATTLE = 32u,
 #endif
   /// resize the receiver particle arrays to the size of the senders

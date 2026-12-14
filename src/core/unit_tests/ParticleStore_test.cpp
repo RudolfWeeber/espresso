@@ -282,7 +282,7 @@ BOOST_AUTO_TEST_CASE(rebuild_seeds_ragged_sidecars_from_carrier) {
 #endif
 }
 
-// New rows get ParticleProperties defaults.
+// New rows get the default parameter values.
 BOOST_AUTO_TEST_CASE(new_row_parameter_defaults) {
   ParticleStore store{};
   Particle p{};

@@ -74,7 +74,7 @@ public:
   using IntScalarColumn = Kokkos::DualView<int *>;
   using Uint8Column = Kokkos::DualView<std::uint8_t *>;
 
-  // Friction type follows ParticleProperties::gamma (Particle.hpp).
+  // Friction coefficients are vectors with ESPRESSO_PARTICLE_ANISOTROPY.
 #ifdef ESPRESSO_PARTICLE_ANISOTROPY
   using GammaValue = Utils::Vector3d;
   using GammaColumn = Column;
