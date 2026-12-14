@@ -23,7 +23,6 @@
 
 #include "Particle.hpp"
 #include "particle_store/VectorReference.hpp"
-#include "rotation.hpp"
 
 #include <cstdint>
 
@@ -66,30 +65,3 @@ inline void velocity_verlet_propagator_2(VectorReference vel,
     }
   }
 }
-
-#ifdef ESPRESSO_ROTATION
-// The rotation steps take hoisted column views and a store row.
-template <class QuatView, class OmegaView, class RinertiaView, class TorqueView,
-          class RotationView>
-inline void velocity_verlet_rotator_1(QuatView const &quat_view,
-                                      OmegaView const &omega_view,
-                                      RinertiaView const &rinertia_view,
-                                      TorqueView const &torque_view,
-                                      RotationView const &rotation_view,
-                                      int const row, double time_step) {
-  velocity_verlet_rotator_1_kernel(quat_view, omega_view, rinertia_view,
-                                   torque_view, rotation_view, row, time_step);
-}
-
-template <class QuatView, class OmegaView, class RinertiaView, class TorqueView,
-          class RotationView>
-inline void velocity_verlet_rotator_2(QuatView const &quat_view,
-                                      OmegaView const &omega_view,
-                                      RinertiaView const &rinertia_view,
-                                      TorqueView const &torque_view,
-                                      RotationView const &rotation_view,
-                                      int const row, double time_step) {
-  velocity_verlet_rotator_2_kernel(quat_view, omega_view, rinertia_view,
-                                   torque_view, rotation_view, row, time_step);
-}
-#endif // ESPRESSO_ROTATION

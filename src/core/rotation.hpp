@@ -186,12 +186,12 @@ inline void convert_torque_to_body_frame_apply_fix(Particle &p) {
 
 template <class QuatView, class OmegaView, class RinertiaView, class TorqueView,
           class RotationView>
-inline void velocity_verlet_rotator_1_kernel(QuatView const &quat_view,
-                                             OmegaView const &omega_view,
-                                             RinertiaView const &rinertia_view,
-                                             TorqueView const &torque_view,
-                                             RotationView const &rotation_view,
-                                             int const row, double time_step) {
+inline void velocity_verlet_rotator_1(QuatView const &quat_view,
+                                      OmegaView const &omega_view,
+                                      RinertiaView const &rinertia_view,
+                                      TorqueView const &torque_view,
+                                      RotationView const &rotation_view,
+                                      int const row, double time_step) {
   std::uint8_t const rotation = rotation_view(row);
   if (rotation == 0u)
     return; // matches Particle::can_rotate()
@@ -225,12 +225,12 @@ inline void velocity_verlet_rotator_1_kernel(QuatView const &quat_view,
 
 template <class QuatView, class OmegaView, class RinertiaView, class TorqueView,
           class RotationView>
-inline void velocity_verlet_rotator_2_kernel(QuatView const &quat_view,
-                                             OmegaView const &omega_view,
-                                             RinertiaView const &rinertia_view,
-                                             TorqueView const &torque_view,
-                                             RotationView const &rotation_view,
-                                             int const row, double time_step) {
+inline void velocity_verlet_rotator_2(QuatView const &quat_view,
+                                      OmegaView const &omega_view,
+                                      RinertiaView const &rinertia_view,
+                                      TorqueView const &torque_view,
+                                      RotationView const &rotation_view,
+                                      int const row, double time_step) {
   std::uint8_t const rotation = rotation_view(row);
   if (rotation == 0u)
     return; // matches Particle::can_rotate()
