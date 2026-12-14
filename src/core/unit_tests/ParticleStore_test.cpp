@@ -34,9 +34,11 @@
 
 #include <Kokkos_Core.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <numeric>
+#include <random>
 #include <span>
 #include <vector>
 
@@ -562,6 +564,40 @@ BOOST_AUTO_TEST_CASE(permute_rebuild_ghost_tail_seeded) {
   auto const defaults = make_store(1u); // one all-defaults row
   for (std::size_t r = n_local; r < n_local + n_ghost; ++r) {
     check_row_equal(defaults, 0, store, static_cast<int>(r));
+  }
+}
+
+// A large shuffled permutation with about 10 % new rows matches a row-by-row
+// reference built with copy_row and seed_default_row.
+BOOST_AUTO_TEST_CASE(permute_rebuild_large_random_matches_reference) {
+  constexpr std::size_t n = 5000u;
+  auto const source = make_maximal_store(n);
+  auto store = make_maximal_store(n);
+
+  std::mt19937 generator{42u};
+  std::vector<int> perm(n);
+  std::iota(perm.begin(), perm.end(), 0);
+  std::shuffle(perm.begin(), perm.end(), generator);
+  std::bernoulli_distribution is_new_row{0.1};
+  for (auto &entry : perm) {
+    if (is_new_row(generator)) {
+      entry = -1;
+    }
+  }
+
+  auto expected = make_store(n);
+  for (std::size_t r = 0u; r < n; ++r) {
+    if (perm[r] < 0) {
+      expected.seed_default_row(static_cast<int>(r));
+    } else {
+      expected.copy_row(source, perm[r], static_cast<int>(r));
+    }
+  }
+
+  store.permute_rebuild(std::span<int const>{perm}, n, 0u);
+
+  for (std::size_t r = 0u; r < n; ++r) {
+    check_row_equal(expected, static_cast<int>(r), store, static_cast<int>(r));
   }
 }
 

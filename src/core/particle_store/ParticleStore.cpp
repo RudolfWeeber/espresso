@@ -33,39 +33,47 @@
 namespace {
 // -- per-column permute kernels -------------------------------------------
 // Copy rows with permutation entry >= 0; rows with negative entries are
-// left for seed_default_row. @tparam N is the component count.
+// left for seed_default_row. Each new row is written by exactly one thread,
+// and the non-negative entries are distinct.
+auto permutation_range(std::span<int const> permutation) {
+  return Kokkos::RangePolicy<Kokkos::DefaultHostExecutionSpace>(
+      std::size_t{0}, permutation.size());
+}
+
+// @tparam N is the component count.
 template <std::size_t N, class ColumnType>
 void permute_column(ColumnType &new_column, ColumnType const &old_column,
                     std::span<int const> permutation) {
-  // view_host() returns by value with KOKKOS_ENABLE_DEPRECATED_CODE_4, so
-  // bind by const reference; Views are shallow-const.
-  auto const &new_view = new_column.view_host();
-  auto const &old_view = old_column.view_host();
-  for (std::size_t new_row = 0u; new_row < permutation.size(); ++new_row) {
-    int const old_row = permutation[new_row];
-    if (old_row < 0) {
-      continue;
-    }
-    for (std::size_t j = 0u; j < N; ++j) {
-      new_view(new_row, j) = old_view(static_cast<std::size_t>(old_row), j);
-    }
-  }
+  auto const new_view = new_column.view_host();
+  auto const old_view = old_column.view_host();
+  Kokkos::parallel_for("permute_column", permutation_range(permutation),
+                       [=](std::size_t const new_row) {
+                         int const old_row = permutation[new_row];
+                         if (old_row < 0) {
+                           return;
+                         }
+                         for (std::size_t j = 0u; j < N; ++j) {
+                           new_view(new_row, j) =
+                               old_view(static_cast<std::size_t>(old_row), j);
+                         }
+                       });
 }
 
 // Scalar (single-component) counterpart of permute_column.
 template <class ColumnType>
 void permute_column_scalar(ColumnType &new_column, ColumnType const &old_column,
                            std::span<int const> permutation) {
-  // Const-ref binding: see permute_column.
-  auto const &new_view = new_column.view_host();
-  auto const &old_view = old_column.view_host();
-  for (std::size_t new_row = 0u; new_row < permutation.size(); ++new_row) {
-    int const old_row = permutation[new_row];
-    if (old_row < 0) {
-      continue;
-    }
-    new_view(new_row) = old_view(static_cast<std::size_t>(old_row));
-  }
+  auto const new_view = new_column.view_host();
+  auto const old_view = old_column.view_host();
+  Kokkos::parallel_for("permute_column_scalar", permutation_range(permutation),
+                       [=](std::size_t const new_row) {
+                         int const old_row = permutation[new_row];
+                         if (old_row < 0) {
+                           return;
+                         }
+                         new_view(new_row) =
+                             old_view(static_cast<std::size_t>(old_row));
+                       });
 }
 
 // POD host-sidecar counterpart of permute_column_scalar (whole-POD copy).
@@ -73,13 +81,15 @@ template <class SidecarVector>
 void permute_sidecar(SidecarVector &new_sidecar,
                      SidecarVector const &old_sidecar,
                      std::span<int const> permutation) {
-  for (std::size_t new_row = 0u; new_row < permutation.size(); ++new_row) {
-    int const old_row = permutation[new_row];
-    if (old_row < 0) {
-      continue;
-    }
-    new_sidecar[new_row] = old_sidecar[static_cast<std::size_t>(old_row)];
-  }
+  Kokkos::parallel_for(
+      "permute_sidecar", permutation_range(permutation),
+      [&new_sidecar, &old_sidecar, permutation](std::size_t const new_row) {
+        int const old_row = permutation[new_row];
+        if (old_row < 0) {
+          return;
+        }
+        new_sidecar[new_row] = old_sidecar[static_cast<std::size_t>(old_row)];
+      });
 }
 
 // Ragged host-sidecar counterpart: surviving elements are moved.
@@ -87,14 +97,16 @@ template <class SidecarVector>
 void permute_ragged_sidecar(SidecarVector &new_sidecar,
                             SidecarVector &old_sidecar,
                             std::span<int const> permutation) {
-  for (std::size_t new_row = 0u; new_row < permutation.size(); ++new_row) {
-    int const old_row = permutation[new_row];
-    if (old_row < 0) {
-      continue;
-    }
-    new_sidecar[new_row] =
-        std::move(old_sidecar[static_cast<std::size_t>(old_row)]);
-  }
+  Kokkos::parallel_for(
+      "permute_ragged_sidecar", permutation_range(permutation),
+      [&new_sidecar, &old_sidecar, permutation](std::size_t const new_row) {
+        int const old_row = permutation[new_row];
+        if (old_row < 0) {
+          return;
+        }
+        new_sidecar[new_row] =
+            std::move(old_sidecar[static_cast<std::size_t>(old_row)]);
+      });
 }
 } // namespace
 
@@ -310,8 +322,7 @@ void ParticleStore::swap_and_grow_generations(
 void ParticleStore::permute_rebuild(std::span<int const> const permutation,
                                     std::size_t const n_local,
                                     std::size_t const n_ghost) {
-  auto const total = n_local + n_ghost;
-  assert(permutation.size() == total);
+  assert(permutation.size() == n_local + n_ghost);
 
   swap_and_grow_generations(n_local, n_ghost);
 
@@ -414,12 +425,15 @@ void ParticleStore::permute_rebuild(std::span<int const> const permutation,
                          permutation);
 #endif
 
-  // Rows without a source row get the default values.
-  for (std::size_t new_row = 0u; new_row < total; ++new_row) {
-    if (permutation[new_row] < 0) {
-      seed_default_row(static_cast<int>(new_row));
-    }
-  }
+  // Rows without a source row get the default values. seed_default_row
+  // writes only its own row and resizes nothing.
+  Kokkos::parallel_for("seed_default_rows", permutation_range(permutation),
+                       [this, permutation](std::size_t const new_row) {
+                         if (permutation[new_row] < 0) {
+                           seed_default_row(static_cast<int>(new_row));
+                         }
+                       });
+  Kokkos::fence();
 
   finish_rebuild();
 }
