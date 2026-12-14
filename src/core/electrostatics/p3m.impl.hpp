@@ -97,10 +97,7 @@ struct CoulombP3MState : public P3MStateCommon<FloatType, Architecture> {
   std::shared_ptr<P3MFFTBackend<FloatType, FFTConfig>> fft;
   /** per-thread replicas of @ref rs_charge_density for the parallel charge
    *  assignment; all-zero outside of it (the reduction over the replicas
-   *  zeroes them).
-   *  Must be LayoutRight, independent of the FFT field layout:
-   *  @ref p3m_scatter_line walks a thread's row through a raw pointer.
-   */
+   *  zeroes them) */
   Kokkos::View<FloatType **, Kokkos::LayoutRight, Kokkos::HostSpace>
       rs_charge_density_kokkos;
 

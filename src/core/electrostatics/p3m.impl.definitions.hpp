@@ -389,6 +389,8 @@ template <int cao> struct AssignCharge {
   }
 
   void operator()(auto &p3m, auto &cell_structure) {
+    using CoulombP3MState = std::remove_reference_t<decltype(p3m)>;
+    using value_type = CoulombP3MState::value_type;
     using execution_space = Kokkos::DefaultHostExecutionSpace;
     auto const &aosoa = cell_structure.get_aosoa();
     auto const n_part = cell_structure.count_local_particles();
@@ -405,8 +407,10 @@ template <int cao> struct AssignCharge {
               p3m_calculate_interpolation_weights<cao, memory_order>(
                   pos.as_span(), p3m.params.ai, p3m.local_mesh);
           p3m.inter_weights.store_at(p_index, weights);
-          auto *const density = &p3m.rs_charge_density_kokkos(tid, 0);
-          p3m_scatter_line(p3m.local_mesh, weights, q, density);
+          p3m_interpolate(
+              p3m.local_mesh, weights, [&, tid, q](int ind, double w) {
+                p3m.rs_charge_density_kokkos(tid, ind) += value_type(w * q);
+              });
         });
     Kokkos::fence();
     // reduce plane by plane and overwrite the previous rs_charge_density data
@@ -462,8 +466,8 @@ template <int cao> struct AssignForces {
     assert(cao == p3m.inter_weights.cao());
     using execution_space = Kokkos::DefaultHostExecutionSpace;
 
-    // gather: accumulates the field at the stencil of one particle into force
-    auto const assign = [&](auto const &gather) {
+    // E: electric field components, interpolate: stencil walk over E
+    auto const assign = [&](auto const &E, auto const &interpolate) {
       auto const n_part = cell_structure.count_local_particles();
       auto const &aosoa = cell_structure.get_aosoa();
       auto scatter_force = cell_structure.get_scatter_force();
@@ -475,43 +479,26 @@ template <int cao> struct AssignForces {
             }
             auto const weights = p3m.inter_weights.template load<cao>(p_index);
             Utils::Vector3d force{};
-            gather(weights, force);
+            interpolate(weights, [&force, &E](int ind, double w) {
+              force[0u] += w * double(E[0u][ind]);
+              force[1u] += w * double(E[1u][ind]);
+              force[2u] += w * double(E[2u][ind]);
+            });
             auto access = scatter_force.access();
             access(p_index, 0) -= pref * force[0];
             access(p_index, 1) -= pref * force[1];
             access(p_index, 2) -= pref * force[2];
           });
     };
-    // E: electric field components, ind: stencil point, w: its weight
-    auto const accumulate = [](auto const &E, Utils::Vector3d &force) {
-      return [&E, &force](int ind, double w) {
-        force[0u] += w * double(E[0u][ind]);
-        force[1u] += w * double(E[1u][ind]);
-        force[2u] += w * double(E[2u][ind]);
-      };
-    };
 
     if (no_halo_strides) {
-      assign([&](auto const &weights, Utils::Vector3d &force) {
+      assign(p3m.rs_E_fields_no_halo, [&](auto const &weights, auto kernel) {
         p3m_interpolate_periodic(p3m.local_mesh, *no_halo_strides, weights,
-                                 accumulate(p3m.rs_E_fields_no_halo, force));
-      });
-    } else if (Kokkos::num_threads() <= 1) {
-      // The SIMD z-line gather is faster single-threaded but slower when
-      // OpenMP-threaded, so threaded runs keep the per-point form.
-      using value_type =
-          typename std::remove_reference_t<decltype(p3m)>::value_type;
-      std::array<value_type const *, 3u> const fields = {
-          {p3m.rs_E_fields[0u].data(), p3m.rs_E_fields[1u].data(),
-           p3m.rs_E_fields[2u].data()}};
-      assign([&](auto const &weights, Utils::Vector3d &force) {
-        p3m_gather_line(p3m.local_mesh, weights, 3u, fields.data(),
-                        force.data());
+                                 kernel);
       });
     } else {
-      assign([&](auto const &weights, Utils::Vector3d &force) {
-        p3m_interpolate(p3m.local_mesh, weights,
-                        accumulate(p3m.rs_E_fields, force));
+      assign(p3m.rs_E_fields, [&](auto const &weights, auto kernel) {
+        p3m_interpolate(p3m.local_mesh, weights, kernel);
       });
     }
   }
