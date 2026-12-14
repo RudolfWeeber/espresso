@@ -144,7 +144,8 @@ GhostComm::HaloPlan HybridDecomposition::make_halo_plan() {
   return plan;
 }
 
-void HybridDecomposition::resort(bool global, MigrationStaging const &staging) {
+void HybridDecomposition::resort(bool global_flag,
+                                 MigrationStaging const &staging) {
   /* Check for n_square type particles in regular decomposition */
   assert(staging);
   assert(staging.commit);
@@ -221,8 +222,8 @@ void HybridDecomposition::resort(bool global, MigrationStaging const &staging) {
   staging.commit();
 
   /* now resort into correct cells within the respective decompositions */
-  m_regular_decomposition.resort(global, staging);
-  m_n_square.resort(global, staging);
+  m_regular_decomposition.resort(global_flag, staging);
+  m_n_square.resort(global_flag, staging);
 
   /* The ghost communications below need committed rows. */
   staging.commit();

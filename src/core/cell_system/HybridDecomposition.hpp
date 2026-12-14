@@ -98,7 +98,7 @@ public:
    * Commits the staged rows between the steps, since the child resorts and
    * the ghost communications need committed rows.
    */
-  void resort(bool global, MigrationStaging const &staging) override;
+  void resort(bool global_flag, MigrationStaging const &staging) override;
 
   auto get_cutoff_regular() const { return m_cutoff_regular; }
 
