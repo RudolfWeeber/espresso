@@ -103,7 +103,11 @@ void BindAtPointOfCollision::handle_collisions(
   int current_vs_pid = global_max_seen_particle + 1;
 
   // Iterate over global collision queue
-  for (auto const &[pid1, pid2] : global_collision_queue) {
+  for (auto const &collision : global_collision_queue) {
+    // Plain variables: IntelLLVM and Cray clang reject structured bindings
+    // captured by the lambda below.
+    auto const pid1 = collision.first;
+    auto const pid2 = collision.second;
 
     // Adding a particle renumbers store rows, so p1/p2 must be re-resolved
     // by id afterwards.
