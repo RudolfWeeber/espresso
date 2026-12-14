@@ -115,6 +115,21 @@ void CellStructure::clear_local_properties() {
 }
 void CellStructure::clear_bond_properties() { m_bond_state->reset(); }
 
+#ifdef ESPRESSO_ADDITIONAL_CHECKS
+/**
+ * @brief Run a rank-local consistency check and report a failure as a
+ * runtime error: throwing on a single rank would leave the other ranks
+ * blocked in the next collective call.
+ */
+static void run_rank_local_check(auto const &check) {
+  try {
+    check();
+  } catch (std::exception const &err) {
+    runtimeErrorMsg() << err.what();
+  }
+}
+#endif
+
 void CellStructure::set_kokkos_handle(std::shared_ptr<KokkosHandle> handle) {
   m_kokkos_handle = std::move(handle);
   m_bond_state = std::make_unique<LocalBondState>();
@@ -598,14 +613,7 @@ void CellStructure::ensure_particle_store_synchronized() {
   rebuild_particle_index();
 
 #ifdef ESPRESSO_ADDITIONAL_CHECKS
-  // The rebuild is rank-local: a failed check is reported as a runtime error,
-  // since throwing on a single rank would leave the other ranks blocked in
-  // the next collective call.
-  try {
-    check_store_rebuild(expected_ids);
-  } catch (std::exception const &err) {
-    runtimeErrorMsg() << err.what();
-  }
+  run_rank_local_check([&] { check_store_rebuild(expected_ids); });
 #endif
 }
 
@@ -995,15 +1003,11 @@ void CellStructure::resort_particles(bool global_flag, bool commit) {
   m_le_pos_offset_at_last_resort = lebc.pos_offset;
 
 #ifdef ESPRESSO_ADDITIONAL_CHECKS
-  // A failed check is reported as a runtime error: throwing on a single rank
-  // would leave the other ranks blocked in the next collective call.
   if (commit) {
-    try {
+    run_rank_local_check([this] {
       check_particle_index();
       check_particle_sorting();
-    } catch (std::exception const &err) {
-      runtimeErrorMsg() << err.what();
-    }
+    });
   }
 #endif
 }
