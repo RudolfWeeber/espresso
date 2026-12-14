@@ -475,22 +475,10 @@ void System::System::calculate_forces() {
 
   update_verlet_state(*this, collision_detection_cutoff);
 #ifdef ESPRESSO_ELECTROSTATICS
-  // Refresh the pack-owned charge column once per step, ONLY when a coulomb
-  // actor is active (both the P3M long-range gather below and the real-space
-  // pair kernel read it contiguously). Pure-LJ runs skip it.
-  if (coulomb.impl->solver) {
-    refresh_pack_charges(*cell_structure);
-  }
   if (coulomb.impl->extension) {
     update_icc_particles();
   }
 #endif // ESPRESSO_ELECTROSTATICS
-#ifdef ESPRESSO_DIPOLES
-  // Refresh the pack-owned dipm column, guarded by an active dipolar actor.
-  if (dipoles.impl->solver) {
-    refresh_pack_dipm(*cell_structure);
-  }
-#endif // ESPRESSO_DIPOLES
   init_forces_and_thermostat(*this);
 #ifdef ESPRESSO_CALIPER
   ESPRESSO_CALI_MARK_BEGIN("calc_long_range_forces");

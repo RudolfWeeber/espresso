@@ -35,6 +35,7 @@ class System;
 // else is derived from @p system so the call sites cannot drift. When no
 // electrostatics/dipolar/collision cutoff is active, the pure-short-range
 // criterion variant is used, dropping those dead branches from the
-// per-candidate build loop.
+// per-candidate build loop. With an active electrostatics or dipolar solver,
+// the pack charge or dipole-moment column is refreshed from the store.
 void update_verlet_state(System::System const &system,
                          double collision_detection_cutoff);

@@ -397,11 +397,6 @@ void System::update_dependent_particles() {
 #ifdef ESPRESSO_ELECTROSTATICS
   if (has_icc_enabled()) {
     rebuild_aosoa();
-    // rebuild_aosoa() leaves pair_charge uninitialized, and ICC reads it
-    // through the P3M gather.
-    if (coulomb.impl->solver) {
-      refresh_pack_charges(*cell_structure);
-    }
     update_icc_particles();
   }
 #endif

@@ -111,17 +111,6 @@ Observable_stat const &System::calculate_energy() {
                              inactive_cutoff};
   };
   update_verlet_state(*this, inactive_cutoff);
-#ifdef ESPRESSO_ELECTROSTATICS
-  // The energy pair kernel reads the pack charges.
-  if (coulomb.impl->solver) {
-    refresh_pack_charges(*cell_structure);
-  }
-#endif // ESPRESSO_ELECTROSTATICS
-#ifdef ESPRESSO_DIPOLES
-  if (dipoles.impl->solver) {
-    refresh_pack_dipm(*cell_structure);
-  }
-#endif // ESPRESSO_DIPOLES
 
   EnergyBinLayout layout{
       static_cast<std::size_t>(bonded_ias->get_next_key()),

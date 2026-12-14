@@ -375,7 +375,8 @@ update_cabana_state(CellStructure &cell_structure,
 
 #ifdef ESPRESSO_ELECTROSTATICS
 // Copy charges into the pack-indexed column read by the pair and P3M loops.
-// Called once per step only when a Coulomb actor is active.
+// Called by update_verlet_state when a Coulomb actor is active, and by ICC
+// after it changes charges.
 ESPRESSO_ATTR_ALWAYS_INLINE inline void
 refresh_pack_charges(CellStructure &cell_structure) {
   using execution_space = Kokkos::DefaultHostExecutionSpace;

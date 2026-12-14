@@ -107,18 +107,6 @@ Observable_stat const &System::calculate_pressure() {
                              inactive_cutoff};
   };
   update_verlet_state(*this, inactive_cutoff);
-#ifdef ESPRESSO_ELECTROSTATICS
-  // Refresh the pack-owned charge column once, guarded by an active coulomb
-  // actor (the pressure pair kernel reads it contiguously).
-  if (coulomb.impl->solver) {
-    refresh_pack_charges(*cell_structure);
-  }
-#endif // ESPRESSO_ELECTROSTATICS
-#ifdef ESPRESSO_DIPOLES
-  if (dipoles.impl->solver) {
-    refresh_pack_dipm(*cell_structure);
-  }
-#endif // ESPRESSO_DIPOLES
 
   PressureBinLayout layout{
       static_cast<std::size_t>(bonded_ias->get_next_key()),

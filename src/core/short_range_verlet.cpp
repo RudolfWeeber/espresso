@@ -69,4 +69,14 @@ void update_verlet_state(System::System const &system,
     update_cabana_state(cell_structure, make_criterion, pair_cutoff,
                         integ_switch);
   }
+#ifdef ESPRESSO_ELECTROSTATICS
+  if (system.coulomb.impl->solver) {
+    refresh_pack_charges(cell_structure);
+  }
+#endif
+#ifdef ESPRESSO_DIPOLES
+  if (system.dipoles.impl->solver) {
+    refresh_pack_dipm(cell_structure);
+  }
+#endif
 }
