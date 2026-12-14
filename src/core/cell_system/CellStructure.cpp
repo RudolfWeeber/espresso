@@ -367,76 +367,99 @@ void CellStructure::set_index_map() {
   // Pack order: all local rows, then each ghost row the particle index
   // resolves its id to.
   assert(not m_particle_store.is_dirty());
-  auto &unique_particles = m_unique_particles;
-  auto &unique_particle_views = m_unique_particle_views;
-  unique_particles.clear();
-  unique_particle_views.clear();
-  auto const n_local = m_particle_store.number_of_local_particles();
-  auto const n_total = m_particle_store.number_of_particles();
-  unique_particle_views.reserve(n_total);
+  using Policy = Kokkos::RangePolicy<Kokkos::DefaultHostExecutionSpace>;
+  auto const &store = std::as_const(m_particle_store);
+  auto const &index = m_id_to_store_row;
+  auto const n_local = store.number_of_local_particles();
+  auto const n_total = store.number_of_particles();
+  auto const in_pack = [n_local, &store, &index](std::size_t const row) {
+    if (row < n_local) {
+      return true;
+    }
+    auto const id = store.id(static_cast<int>(row));
+    // A ghost row is shadowed by a local or by an earlier ghost of its id.
+    return id >= 0 and static_cast<std::size_t>(id) < index.size() and
+           index[static_cast<std::size_t>(id)] == static_cast<int>(row);
+  };
+
+  // Pack size, largest id and local bond counts. The reductions are over
+  // integers, so the result does not depend on the thread count.
   int max_id = -1;
+  int n_unique = 0;
   int pair_count = 0;
   int angle_count = 0;
   int dihedral_count = 0;
+  Kokkos::parallel_reduce(
+      "index_map_counts", Policy(std::size_t{0}, n_total),
+      [n_local, &store, &in_pack](std::size_t const row, int &row_max_id,
+                                  int &row_count, int &pairs, int &angles,
+                                  int &dihedrals) {
+        if (not in_pack(row)) {
+          return;
+        }
+        row_max_id = std::max(row_max_id, store.id(static_cast<int>(row)));
+        ++row_count;
+        if (row >= n_local) {
+          return;
+        }
+        for (auto const bond :
+             store.bonds_sidecar_reference(static_cast<int>(row))) {
+          auto const n_partners = bond.partner_ids().size();
+          if (n_partners == 1u) {
+            ++pairs;
+          } else if (n_partners == 2u) {
+            ++angles;
+          } else if (n_partners == 3u) {
+            ++dihedrals;
+          }
+        }
+      },
+      Kokkos::Max<int>(max_id), Kokkos::Sum<int>(n_unique),
+      Kokkos::Sum<int>(pair_count), Kokkos::Sum<int>(angle_count),
+      Kokkos::Sum<int>(dihedral_count));
+  // The maximum of an empty range is the lowest int.
+  max_id = std::max(max_id, -1);
+
+  // Each pack row writes its view to its scanned slot.
+  auto &views = m_unique_particle_views;
+  views.clear();
+  views.resize(static_cast<std::size_t>(n_unique));
+  Kokkos::parallel_scan(
+      "index_map_views", Policy(std::size_t{0}, n_total),
+      [this, &views, &in_pack](std::size_t const row, std::size_t &slot,
+                               bool const final) {
+        if (in_pack(row)) {
+          if (final) {
+            views[slot] = m_particle_store.make_view(static_cast<int>(row));
+          }
+          ++slot;
+        }
+      });
+
+  // Pointers into the final-sized view buffer, and the pack-index to
+  // store-row map, which is the identity on the locals.
+  auto &unique_particles = m_unique_particles;
+  unique_particles.resize(views.size());
+  if (m_pack_index_to_store_row.extent(0) != views.size()) {
+    m_pack_index_to_store_row = Kokkos::View<int *, Kokkos::HostSpace>(
+        Kokkos::ViewAllocateWithoutInitializing("pack_index_to_store_row"),
+        views.size());
+  }
+  Kokkos::parallel_for(
+      "index_map_pointers", Policy(std::size_t{0}, views.size()),
+      [this, n_local, &views, &unique_particles](std::size_t const i) {
+        unique_particles[i] = std::addressof(views[i]);
+        m_pack_index_to_store_row(i) = views[i].store_row();
+        assert(i >= n_local or
+               m_pack_index_to_store_row(i) == static_cast<int>(i));
+      });
+  Kokkos::DefaultHostExecutionSpace().fence();
+
   m_bond_state->reset_counts();
-  // Local prefix: every local row participates, in row order.
-  for (std::size_t r = 0u; r < n_local; ++r) {
-    auto const &p = unique_particle_views.emplace_back(
-        m_particle_store.make_view(static_cast<int>(r)));
-    max_id = std::max(p.id(), max_id);
-    for (auto const bond : p.bonds()) {
-      auto const partner_ids = bond.partner_ids();
-      if (partner_ids.empty()) {
-        continue;
-      }
-      if (partner_ids.size() == 1u) {
-        ++pair_count;
-      } else if (partner_ids.size() == 2u) {
-        ++angle_count;
-      } else if (partner_ids.size() == 3u) {
-        ++dihedral_count;
-      }
-    }
-  }
-  for (std::size_t r = n_local; r < n_total; ++r) {
-    auto const id = m_particle_store.id(static_cast<int>(r));
-    if (id < 0) {
-      continue;
-    }
-    auto const resolved =
-        (static_cast<unsigned int>(id) < m_id_to_store_row.size())
-            ? m_id_to_store_row[static_cast<unsigned int>(id)]
-            : no_store_row;
-    if (resolved != static_cast<int>(r)) {
-      continue; // shadowed by a local or by an earlier ghost of the same id
-    }
-    auto const &p = unique_particle_views.emplace_back(
-        m_particle_store.make_view(static_cast<int>(r)));
-    max_id = std::max(p.id(), max_id);
-  }
-  // The buffer is final-sized: the pointers stay stable.
-  unique_particles.reserve(unique_particle_views.size());
-  for (auto &p : unique_particle_views) {
-    unique_particles.emplace_back(std::addressof(p));
-  }
   set_local_bond_numbers(pair_count, angle_count, dihedral_count);
   m_bond_state->allocate();
   m_cached_max_local_particle_id = max_id;
   m_num_local_particles_cached = unique_particles.size();
-
-  // Pack-index to store-row map; the identity on the locals.
-  assert(not m_particle_store.is_dirty());
-  auto const n_unique = unique_particles.size();
-  if (m_pack_index_to_store_row.extent(0) != n_unique) {
-    m_pack_index_to_store_row = Kokkos::View<int *, Kokkos::HostSpace>(
-        Kokkos::ViewAllocateWithoutInitializing("pack_index_to_store_row"),
-        n_unique);
-  }
-  for (std::size_t i = 0u; i < n_unique; ++i) {
-    m_pack_index_to_store_row(i) = unique_particles[i]->store_row();
-    assert(i >= n_local or m_pack_index_to_store_row(i) == static_cast<int>(i));
-  }
-  static_cast<void>(n_local);
 }
 
 void CellStructure::bind_pack_store_views() {
@@ -717,12 +740,26 @@ Particle CellStructure::make_new_particle_view() {
 
 void CellStructure::rebuild_particle_index() {
   assert(not m_particle_store.is_dirty());
-  m_id_to_store_row.clear();
-  auto const n_local = m_particle_store.number_of_local_particles();
-  for (std::size_t r = 0u; r < n_local; ++r) {
-    update_particle_index(m_particle_store.id(static_cast<int>(r)),
-                          static_cast<int>(r));
-  }
+  using Policy = Kokkos::RangePolicy<Kokkos::DefaultHostExecutionSpace>;
+  auto const &store = std::as_const(m_particle_store);
+  auto const locals = Policy(std::size_t{0}, store.number_of_local_particles());
+  int max_id = -1;
+  Kokkos::parallel_reduce(
+      "particle_index_max_local_id", locals,
+      [&store](std::size_t const row, int &row_max_id) {
+        row_max_id = std::max(row_max_id, store.id(static_cast<int>(row)));
+      },
+      Kokkos::Max<int>(max_id));
+  max_id = std::max(max_id, -1);
+  m_id_to_store_row.assign(static_cast<std::size_t>(max_id + 1), no_store_row);
+  // Local ids are unique, so each entry has a single writer.
+  Kokkos::parallel_for(
+      "particle_index_locals", locals, [this, &store](std::size_t const row) {
+        auto const id = store.id(static_cast<int>(row));
+        assert(id >= 0);
+        m_id_to_store_row[static_cast<std::size_t>(id)] = static_cast<int>(row);
+      });
+  Kokkos::DefaultHostExecutionSpace().fence();
   // Keep the ghosts already filled by ghosts_update; new ghost rows have id -1
   // and are indexed after the next ghosts_update.
   index_ghost_particles();
@@ -730,16 +767,63 @@ void CellStructure::rebuild_particle_index() {
 
 void CellStructure::index_ghost_particles() {
   assert(not m_particle_store.is_dirty());
-  auto const n_total = m_particle_store.number_of_particles();
-  auto const n_local = m_particle_store.number_of_local_particles();
+  using Policy = Kokkos::RangePolicy<Kokkos::DefaultHostExecutionSpace>;
+  auto const &store = std::as_const(m_particle_store);
+  auto const n_total = store.number_of_particles();
+  auto const ghosts = Policy(store.number_of_local_particles(), n_total);
   // New ghost rows have id -1 until ghosts_update fills them.
-  for (std::size_t r = n_local; r < n_total; ++r) {
-    auto const id = m_particle_store.id(static_cast<int>(r));
-    if (id < 0 or get_local_particle(id).has_value()) {
-      continue;
-    }
-    update_particle_index(id, static_cast<int>(r));
+  int max_id = -1;
+  Kokkos::parallel_reduce(
+      "particle_index_max_ghost_id", ghosts,
+      [&store](std::size_t const row, int &row_max_id) {
+        row_max_id = std::max(row_max_id, store.id(static_cast<int>(row)));
+      },
+      Kokkos::Max<int>(max_id));
+  if (max_id < 0) {
+    return;
   }
+  if (static_cast<std::size_t>(max_id) >= m_id_to_store_row.size()) {
+    m_id_to_store_row.resize(static_cast<std::size_t>(max_id) + 1u,
+                             no_store_row);
+  }
+  // Ids indexed before this call keep their row. An id without an entry
+  // resolves to its first ghost row: its entry is marked unclaimed, then each
+  // ghost row of the id claims it with the code n_total + row. A claim
+  // compares greater than every indexed row and less than the unclaimed
+  // marker, so the minimum claim is the first row. Every marked entry is
+  // claimed by the row that marked it.
+  assert(n_total < static_cast<std::size_t>(unclaimed_store_row / 2));
+  auto *const index = m_id_to_store_row.data();
+  auto const claim = [n_total](std::size_t const row) {
+    return static_cast<int>(n_total + row);
+  };
+  Kokkos::parallel_for("particle_index_mark_unclaimed", ghosts,
+                       [&store, index](std::size_t const row) {
+                         auto const id = store.id(static_cast<int>(row));
+                         if (id >= 0) {
+                           Kokkos::atomic_compare_exchange(
+                               &index[id], no_store_row, unclaimed_store_row);
+                         }
+                       });
+  Kokkos::DefaultHostExecutionSpace().fence();
+  Kokkos::parallel_for("particle_index_claim_ghosts", ghosts,
+                       [&store, index, claim](std::size_t const row) {
+                         auto const id = store.id(static_cast<int>(row));
+                         if (id >= 0) {
+                           Kokkos::atomic_min(&index[id], claim(row));
+                         }
+                       });
+  Kokkos::DefaultHostExecutionSpace().fence();
+  // Only the winning row of each id finds its own claim.
+  Kokkos::parallel_for("particle_index_resolve_claims", ghosts,
+                       [&store, index, claim](std::size_t const row) {
+                         auto const id = store.id(static_cast<int>(row));
+                         if (id >= 0) {
+                           Kokkos::atomic_compare_exchange(
+                               &index[id], claim(row), static_cast<int>(row));
+                         }
+                       });
+  Kokkos::DefaultHostExecutionSpace().fence();
 }
 
 void CellStructure::check_particle_index() const {

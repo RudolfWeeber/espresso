@@ -58,6 +58,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <set>
@@ -196,6 +197,8 @@ private:
   std::vector<int> m_id_to_store_row;
   /** Sentinel for an id absent on this rank. */
   static constexpr int no_store_row = -1;
+  /** Sentinel for an entry that ghost rows claim during indexing. */
+  static constexpr int unclaimed_store_row = std::numeric_limits<int>::max();
   /** Implementation of the primary particle decomposition */
   std::unique_ptr<ParticleDecomposition> m_decomposition;
   /** Active type in m_decomposition */
@@ -318,22 +321,6 @@ public:
   virtual ~CellStructure();
 
   bool use_verlet_list = true;
-
-  /**
-   * @brief Set the store-row entry for a particle id.
-   *
-   * @param id  Particle id.
-   * @param row Store row the id resolves to.
-   */
-  void update_particle_index(int id, int row) {
-    assert(id >= 0);
-    assert(row >= 0);
-
-    if (static_cast<unsigned int>(id) >= m_id_to_store_row.size())
-      m_id_to_store_row.resize(static_cast<unsigned int>(id + 1), no_store_row);
-
-    m_id_to_store_row[static_cast<unsigned int>(id)] = row;
-  }
 
   /**
    * @brief Clear the particles index.
@@ -1153,7 +1140,7 @@ public:
     auto const rebuild = is_verlet_list_cabana_rebuild_needed();
     if (rebuild) {
       // If we have to rebuild, we need to count the particles
-      set_index_map(); // parallelized index_map
+      set_index_map();
       // Create essential variables for MD
       rebuild_local_properties(cutoff);
     } else {

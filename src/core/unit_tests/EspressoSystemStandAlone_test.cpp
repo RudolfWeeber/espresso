@@ -1081,4 +1081,86 @@ BOOST_FIXTURE_TEST_CASE(plan_store_rebuild_order, ParticleFactory) {
   system.on_particle_change();
 }
 
+// The particle index resolves an id to its local row. An id without a local
+// row resolves to its first ghost row. The pack order holds every local row,
+// then each ghost row the index resolves to, in row order.
+BOOST_FIXTURE_TEST_CASE(ghost_index_first_row_wins, ParticleFactory) {
+  auto const comm = boost::mpi::communicator();
+  // Single-rank: deterministic cell ordering / row assignment.
+  if (comm.size() != 1) {
+    return;
+  }
+  auto const box_l = 12.;
+  auto &system = *espresso::system;
+  system.set_box_l(Utils::Vector3d::broadcast(box_l));
+  system.set_time_step(0.001);
+  system.cell_structure->set_verlet_skin(0.4);
+  auto &cs = *system.cell_structure;
+
+  auto const local_pids = std::vector<int>{3, 1, 4, 2};
+  auto x = 1.0;
+  for (auto const pid : local_pids) {
+    create_particle({x, 1.0, 1.0}, pid, 0);
+    x += 3.0;
+  }
+  cs.resort_particles(/* global */ false);
+
+  // A single rank has no ghost communication: stage ghost rows by hand.
+  auto const &decomposition = std::as_const(cs).decomposition();
+  auto const ghost_cells = decomposition.ghost_cells();
+  BOOST_REQUIRE_GE(ghost_cells.size(), 3u);
+  CellParticleStorage::resize_ghost_storage(*ghost_cells[0], 2u);
+  CellParticleStorage::resize_ghost_storage(*ghost_cells[1], 3u);
+  CellParticleStorage::resize_ghost_storage(*ghost_cells[2], 2u);
+  cs.ensure_particle_store_synchronized();
+
+  // Ghost ids, in row order: images of locals, two ghost-only ids with
+  // several rows each, and unfilled rows.
+  auto &store = cs.particle_store();
+  auto const n_local = store.number_of_local_particles();
+  auto const n_total = store.number_of_particles();
+  BOOST_REQUIRE_EQUAL(n_local, local_pids.size());
+  auto const ghost_ids = std::vector<int>{9, 4, -1, 7, 9, 3, 7};
+  BOOST_REQUIRE_EQUAL(n_total - n_local, ghost_ids.size());
+  for (std::size_t i = 0u; i < ghost_ids.size(); ++i) {
+    store.id(static_cast<int>(n_local + i)) = ghost_ids[i];
+  }
+  cs.mark_particle_store_dirty();
+  cs.ensure_particle_store_synchronized();
+  cs.set_index_map();
+
+  // Locals resolve to their own row.
+  for (std::size_t row = 0u; row < n_local; ++row) {
+    auto const resolved =
+        cs.get_local_particle(store.id(static_cast<int>(row)));
+    BOOST_REQUIRE(resolved.has_value());
+    BOOST_CHECK_EQUAL(resolved->store_row(), static_cast<int>(row));
+  }
+  // A ghost-only id resolves to its first ghost row.
+  auto const first_ghost_row = [n_local](std::size_t i) {
+    return static_cast<int>(n_local + i);
+  };
+  BOOST_REQUIRE(cs.get_local_particle(9).has_value());
+  BOOST_CHECK_EQUAL(cs.get_local_particle(9)->store_row(), first_ghost_row(0));
+  BOOST_REQUIRE(cs.get_local_particle(7).has_value());
+  BOOST_CHECK_EQUAL(cs.get_local_particle(7)->store_row(), first_ghost_row(3));
+  BOOST_CHECK(not cs.get_local_particle(5).has_value());
+
+  // Pack order: the local rows, then the resolved ghost rows.
+  std::vector<int> expected_rows;
+  for (std::size_t row = 0u; row < n_local; ++row) {
+    expected_rows.push_back(static_cast<int>(row));
+  }
+  expected_rows.push_back(first_ghost_row(0));
+  expected_rows.push_back(first_ghost_row(3));
+  std::vector<int> unique_rows;
+  for (auto const *p : cs.get_unique_particles()) {
+    unique_rows.push_back(p->store_row());
+  }
+  BOOST_TEST(unique_rows == expected_rows, boost::test_tools::per_element());
+  BOOST_CHECK_EQUAL(cs.get_cached_max_local_particle_id(), 9);
+
+  system.on_particle_change();
+}
+
 BOOST_AUTO_TEST_SUITE_END()
