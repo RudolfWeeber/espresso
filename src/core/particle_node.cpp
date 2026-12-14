@@ -86,41 +86,32 @@ static void mpi_synchronize_max_seen_pid_local() {
 }
 
 namespace {
-/* Limit cache to 100 MiB */
-std::size_t const max_cache_size = (100ul * 1048576ul) / sizeof(Particle);
-Utils::Cache<int, Particle> particle_fetch_cache(max_cache_size);
+/** Number of particles the fetch cache holds per invalidation epoch. */
+constexpr std::size_t fetch_cache_capacity = 65536u;
+Utils::Cache<int, Particle> particle_fetch_cache(fetch_cache_capacity);
 
 /**
  * @brief Snapshot store backing the fetch cache.
  *
  * Every particle in @ref particle_fetch_cache is a view over a row of this
- * store. The store has a fixed capacity per invalidation epoch, because the
- * cache evicts random entries and growing the store would relocate rows.
- * When the store is full, the cache and store are dropped together.
+ * store. The store has @ref fetch_cache_capacity rows per invalidation
+ * epoch, because the cache evicts random entries and growing the store would
+ * relocate rows. When the store is full, the cache and store are dropped
+ * together.
  */
 ParticleStore fetch_cache_store;
 /** Next free row in @ref fetch_cache_store; -1 while the store is unbuilt. */
 int fetch_cache_store_next_row = -1;
-/** Capacity @ref fetch_cache_store was built with in the current epoch. */
-std::size_t fetch_cache_store_capacity = 0u;
-
-/** Number of store rows allocated per invalidation epoch. */
-std::size_t fetch_cache_store_capacity_target() {
-  constexpr std::size_t cap = 65536u;
-  return std::min(particle_fetch_cache.max_size(), cap);
-}
 
 /** Release the snapshot store; must be paired with cache invalidation. */
 void reset_fetch_cache_store() {
   fetch_cache_store = ParticleStore{};
   fetch_cache_store_next_row = -1;
-  fetch_cache_store_capacity = 0u;
 }
 
 /** Allocate the store for a fresh epoch. */
 void build_fetch_cache_store() {
-  fetch_cache_store_capacity = fetch_cache_store_capacity_target();
-  fetch_cache_store.allocate_rows(fetch_cache_store_capacity, 0u);
+  fetch_cache_store.allocate_rows(fetch_cache_capacity, 0u);
   fetch_cache_store_next_row = 0;
 }
 
@@ -137,7 +128,7 @@ Particle const *cache_fetched_particle(int p_id,
                                        std::vector<char> const &buffer) {
   auto const exhausted = fetch_cache_store_next_row >= 0 and
                          static_cast<std::size_t>(fetch_cache_store_next_row) >=
-                             fetch_cache_store_capacity;
+                             fetch_cache_capacity;
   if (exhausted) {
     particle_fetch_cache.invalidate();
     reset_fetch_cache_store();
@@ -154,17 +145,23 @@ Particle const *cache_fetched_particle(int p_id,
 
 /** @brief Unpack a multi-row buffer into @ref fetch_cache_store and cache
  *  each row by its particle id.
+ *
+ *  @throws std::length_error if the buffer holds more rows than the cache.
  */
 void cache_fetched_rows(std::vector<char> const &buffer) {
   auto const count = MigrationPack::row_count(buffer);
   if (count == 0u) {
     return;
   }
+  if (count > fetch_cache_capacity) {
+    throw std::length_error(
+        "Fetched particles exceed the fetch cache capacity");
+  }
   auto const would_exhaust = [&]() {
     return fetch_cache_store_next_row >= 0 and
            static_cast<std::size_t>(fetch_cache_store_next_row) +
                    static_cast<std::size_t>(count) >
-               fetch_cache_store_capacity;
+               fetch_cache_capacity;
   };
   if (would_exhaust()) {
     particle_fetch_cache.invalidate();

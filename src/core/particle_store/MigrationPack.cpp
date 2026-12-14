@@ -31,6 +31,7 @@
 #include <cstdint>
 #include <cstring>
 #include <span>
+#include <stdexcept>
 #include <vector>
 
 // Fields added to ParticleStore::seed_default_row must be added to the writer
@@ -494,6 +495,10 @@ std::size_t unpack_rows(ParticleStore &store, int const first_row,
 
   // Header: row count, also read by row_count().
   auto const count = static_cast<std::size_t>(cursor.get<LengthType>());
+  if (first_row < 0 or static_cast<std::size_t>(first_row) + count >
+                           store.number_of_particles()) {
+    throw std::out_of_range("Unpacked rows exceed the particle store");
+  }
 
   for (std::size_t i = 0u; i < count; ++i) {
     read_row_fixed(cursor, store, first_row + static_cast<int>(i));

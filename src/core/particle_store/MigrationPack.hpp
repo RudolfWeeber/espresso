@@ -67,6 +67,7 @@ std::size_t row_count(std::span<char const> buffer);
  * @brief Unpack a buffer produced by @ref pack_rows into consecutive rows
  * starting at @p first_row. The rows must already exist.
  * @return Number of rows unpacked.
+ * @throws std::out_of_range if the rows do not fit into @p store.
  */
 std::size_t unpack_rows(ParticleStore &store, int first_row,
                         std::vector<char> const &buffer);

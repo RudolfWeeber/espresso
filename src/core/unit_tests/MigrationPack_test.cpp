@@ -40,6 +40,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <stdexcept>
 #include <vector>
 
 // ParticleStore allocates Kokkos Views, which requires an initialized runtime.
@@ -94,6 +95,21 @@ BOOST_AUTO_TEST_CASE(pack_unpack_roundtrip_offset_first_row) {
   BOOST_CHECK_EQUAL(count, 2u);
   check_row_equal(source, 0, dest, 3);
   check_row_equal(source, 1, dest, 4);
+}
+
+// unpack rejects a buffer that does not fit into the destination rows.
+BOOST_AUTO_TEST_CASE(unpack_rows_out_of_range) {
+  auto source = make_store(2u);
+  std::array<int, 2> const rows{0, 1};
+  std::vector<char> buffer;
+  MigrationPack::pack_rows(source, rows, buffer);
+
+  auto dest = make_store(3u);
+  BOOST_CHECK_THROW(MigrationPack::unpack_rows(dest, 2, buffer),
+                    std::out_of_range);
+  BOOST_CHECK_THROW(MigrationPack::unpack_rows(dest, -1, buffer),
+                    std::out_of_range);
+  BOOST_CHECK_EQUAL(MigrationPack::unpack_rows(dest, 1, buffer), 2u);
 }
 
 // (b) copy_row between stores, same maximal row, every field.
