@@ -221,39 +221,88 @@ void RegularDecomposition::resort(bool global,
   auto &staging_store = *staging.store;
   std::vector<int> displaced_rows;
 
-  for (auto &c : local_cells()) {
+  auto const cells_span = local_cells();
+  auto const n_cells = cells_span.size();
+  auto const n_rows =
+      std::accumulate(cells_span.begin(), cells_span.end(), std::size_t{0},
+                      [](std::size_t n, Cell const *c) {
+                        return std::max(n, c->offset() + c->count());
+                      });
+
+  // Target of each local row: index of the target cell in `cells`, or one of
+  // the two values below.
+  constexpr int stays = -2;
+  constexpr int not_local = -1;
+  std::vector<int> target(n_rows, stays);
+
+  // Phase A (parallel over cells): fold the positions and find the target
+  // cells. Writes only the cell's own rows and their target entries.
+  // fold_and_reset() throws on image-box overflow; exceptions must not
+  // escape the parallel region, so the error of the first cell is rethrown
+  // afterwards.
+  std::mutex fold_error_mutex;
+  std::exception_ptr fold_error;
+  auto fold_error_cell = n_cells;
+  Kokkos::parallel_for(
+      "RegularDecomposition::resort::classify",
+      Kokkos::RangePolicy<Kokkos::DefaultHostExecutionSpace>(std::size_t{0},
+                                                             n_cells),
+      [&](std::size_t const ci) {
+        auto *const c = cells_span[ci];
+        auto const own_index = static_cast<int>(c - cells.data());
+        Particle view;
+        auto const offset = c->offset();
+        auto const count = c->count();
+        for (std::size_t index = 0u; index < count; ++index) {
+          auto const live_row = static_cast<int>(offset + index);
+          // Never migrate a pending-removed row: the new owner would
+          // re-insert the removed particle.
+          if (c->store().is_pending_removal(live_row)) {
+            continue;
+          }
+          view.attach_to_store(c->store(), live_row);
+          try {
+            fold_and_reset(view, m_box);
+          } catch (...) {
+            std::lock_guard<std::mutex> guard{fold_error_mutex};
+            if (ci < fold_error_cell) {
+              fold_error = std::current_exception();
+              fold_error_cell = ci;
+            }
+            return;
+          }
+          auto const index_of_target = position_to_cell_index(view.pos());
+          if (index_of_target != own_index) {
+            target[static_cast<std::size_t>(live_row)] =
+                (index_of_target < 0) ? not_local : index_of_target;
+          }
+        }
+      });
+  Kokkos::DefaultHostExecutionSpace().fence();
+  if (fold_error) {
+    std::rethrow_exception(fold_error);
+  }
+
+  // Phase B (serial, cells in order, rows in order): stage the moved rows.
+  // The staging order fixes the row order of the next store rebuild.
+  for (auto *const c : cells_span) {
     // drop_row keeps the row in place: advance unconditionally.
-    Particle view;
     auto const offset = c->offset();
     auto const count = c->count();
     for (std::size_t index = 0u; index < count; ++index) {
       auto const live_row = static_cast<int>(offset + index);
-      // Never migrate a pending-removed row: the new owner would re-insert
-      // the removed particle.
-      if (c->store().is_pending_removal(live_row)) {
+      auto const target_index = target[static_cast<std::size_t>(live_row)];
+      if (target_index == stays) {
         continue;
       }
-      view.attach_to_store(c->store(), live_row);
-      fold_and_reset(view, m_box);
-
-      auto target_cell = particle_to_cell(view);
-
-      /* Particle is in place */
-      if (target_cell == c) {
-        continue;
-      }
-
-      /* Particle is not local */
-      if (target_cell == nullptr) {
-        displaced_rows.push_back(staging.stage_row(live_row));
-        CellParticleStorage::drop_row(*c, index);
-      }
-      /* Particle belongs on this node but is in the wrong cell. */
-      else {
-        auto const staging_row = staging.stage_row(live_row);
-        CellParticleStorage::drop_row(*c, index);
-        CellParticleStorage::insert_staged_row(*target_cell, staging_store,
-                                               staging_row);
+      auto const staging_row = staging.stage_row(live_row);
+      CellParticleStorage::drop_row(*c, index);
+      if (target_index == not_local) {
+        displaced_rows.push_back(staging_row);
+      } else {
+        CellParticleStorage::insert_staged_row(
+            cells[static_cast<std::size_t>(target_index)], staging_store,
+            staging_row);
       }
     }
   }
