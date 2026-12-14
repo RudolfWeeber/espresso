@@ -118,13 +118,11 @@ private:
   // is replaced at every cell boundary and would rebuild its view per cell.
   auto &dereference() const {
     if constexpr (rebindable_part) {
-      auto &self = const_cast<ParticleIterator &>(*this);
-      if (not self.m_view) {
-        self.m_view.emplace();
+      if (not m_view) {
+        m_view.emplace();
       }
-      self.m_view->attach_to_store(*m_part.current_store(),
-                                   m_part.current_row());
-      return *self.m_view;
+      m_view->attach_to_store(*m_part.current_store(), m_part.current_row());
+      return *m_view;
     } else {
       return *m_part;
     }
