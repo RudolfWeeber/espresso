@@ -45,10 +45,9 @@ inline auto constexpr new_part = -3;
 /**
  * @brief Get particle data.
  *
- *  Returns a by-value @ref Particle VIEW (a 16-byte handle aliasing the live
- *  store row for local particles, or a fetch-cache row for remote ones).
- *  Callers that bind the result to @c const @c Particle& keep working
- *  (lifetime-extended by the const reference).
+ *  Returns a @ref Particle view of the live store row for a local particle,
+ *  or of a fetch-cache row for a remote one. A later call can invalidate
+ *  the view.
  *
  *  @param p_id the identity of the particle to fetch
  */

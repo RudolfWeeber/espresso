@@ -33,9 +33,9 @@ void PartCfg::update() {
   auto const ids = get_particle_ids();
   auto const chunk_size = fetch_cache_max_size();
 
-  // Size the owned store to hold one row per particle, then fill it row by row
-  // by COPYING each fetched view's row into it: m_parts holds views over THIS
-  // store, independent of the shared fetch cache.
+  // The owned store holds one row per particle, copied from the fetched
+  // views; m_parts holds views over this store, independent of the shared
+  // fetch cache.
   m_store.allocate_rows(ids.size(), 0u);
   m_parts.reserve(ids.size());
 
@@ -54,7 +54,7 @@ void PartCfg::update() {
       m_store.copy_row(*fetched.store(), fetched.store_row(), row);
 
       auto p = m_store.make_view(row);
-      // Unfold the position IN OUR OWN STORE (never through the shared cache).
+      // Unfold the position in the owned store, not in the shared cache.
       p.pos() += m_box_geo.image_shift(p.image_box());
       p.image_box() = {};
       m_parts.push_back(p);

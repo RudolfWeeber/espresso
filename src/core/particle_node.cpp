@@ -222,8 +222,7 @@ Particle get_particle_data(int p_id) {
     return *p_ptr;
   }
 
-  /* Cache miss, fetch the particle,
-   * put it into the cache and return a pointer into the cache. */
+  /* Cache miss: fetch the particle and return a view of its cache row. */
   Communication::mpiCallbacks().call_all(mpi_send_particle_data_local, p_id);
   std::vector<char> buffer;
   ::comm_cart.recv(boost::mpi::any_source, boost::mpi::any_tag, buffer);

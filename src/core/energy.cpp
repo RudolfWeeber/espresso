@@ -198,7 +198,6 @@ double System::particle_short_range_energy_contribution(int pid) {
   }
 
   auto ret = 0.0;
-  // Not named `p`, to avoid shadowing the kernel's parameter.
   if (auto const target = cell_structure->get_local_particle(pid)) {
     auto const coulomb_kernel = coulomb.pair_energy_kernel();
     auto kernel = [&ret, this](Particle const &p, Particle const &p1,
