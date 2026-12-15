@@ -556,15 +556,7 @@ BOOST_FIXTURE_TEST_CASE(espresso_system_stand_alone, ParticleFactory) {
     auto &cs = *system.cell_structure;
     // The id->row index is rebuilt on every store sync, so check_particle_index
     // does not throw before the resort.
-    auto error_thrown_local = false;
-    try {
-      cs.check_particle_index();
-    } catch (std::runtime_error const &) {
-      error_thrown_local = true;
-    }
-    auto const error_thrown = boost::mpi::all_reduce(comm, error_thrown_local,
-                                                     std::logical_or<bool>());
-    BOOST_CHECK_EQUAL(error_thrown, false);
+    cs.check_particle_index();
     // no exception is thrown after resort
     cs.resort_particles(global_resort);
     cs.check_particle_index();
@@ -763,7 +755,6 @@ BOOST_FIXTURE_TEST_CASE(espresso_system_stand_alone, ParticleFactory) {
     } else {
       get_particle_node_parallel(12345);
     }
-    // Bonded kernels read q/pos/v/image through the ParticleStore.
     ParticleStoreTestFixture fx{8u};
     std::vector<Particle> plist{};
     plist.reserve(5u);
@@ -815,8 +806,8 @@ BOOST_FIXTURE_TEST_CASE(espresso_system_stand_alone, ParticleFactory) {
 }
 
 // get_local_particle resolves an id via the id->store-row map and returns a
-// by-value view; an absent id yields an empty optional. Under >1 rank, ghosts
-// must resolve too.
+// by-value view; an absent id yields an empty optional. A rank that holds only
+// a ghost copy of a particle resolves its id to that ghost.
 BOOST_FIXTURE_TEST_CASE(id_to_row_resolution, ParticleFactory) {
   auto const comm = boost::mpi::communicator();
   auto const rank = comm.rank();
@@ -831,8 +822,9 @@ BOOST_FIXTURE_TEST_CASE(id_to_row_resolution, ParticleFactory) {
   auto const pid_a = 7;
   auto const pid_b = 8;
   auto const absent_pid = 4242;
-  // Place both particles near the centre so one becomes a ghost on >1 ranks.
-  create_particle({box_center - 0.05, box_center, 1.0}, pid_a, 0);
+  // Particle a sits next to the box corner, so on more than one rank another
+  // rank holds a ghost copy of it.
+  create_particle({0.05, 0.05, 0.05}, pid_a, 0);
   create_particle({box_center + 0.05, box_center, 1.0}, pid_b, 0);
   cs.ensure_particle_store_synchronized();
 
@@ -854,13 +846,27 @@ BOOST_FIXTURE_TEST_CASE(id_to_row_resolution, ParticleFactory) {
   // local on the owning rank and to the ghost on a neighbour.
   cs.update_ghosts_and_resort_particle(Cells::DATA_PART_PROPERTIES);
   {
-    auto const owns_a =
-        static_cast<int>(cs.get_local_particle(pid_a).has_value());
-    auto const total_a = boost::mpi::all_reduce(comm, owns_a, std::plus<int>());
-    BOOST_CHECK_GE(total_a, 1); // resolves on at least the owning rank
+    auto const has_pid_a = [](Particle const &p) { return p.id() == pid_a; };
+    auto const locals = cs.local_particles();
+    auto const ghosts = cs.ghost_particles();
+    auto const holds_local =
+        std::any_of(locals.begin(), locals.end(), has_pid_a);
+    auto const holds_ghost =
+        std::any_of(ghosts.begin(), ghosts.end(), has_pid_a);
     auto const resolved_a = cs.get_local_particle(pid_a);
+    BOOST_CHECK_EQUAL(resolved_a.has_value(), holds_local or holds_ghost);
     if (resolved_a) {
-      BOOST_CHECK_EQUAL(resolved_a->id(), pid_a); // ghost or local: correct id
+      BOOST_CHECK_EQUAL(resolved_a->id(), pid_a);
+      BOOST_CHECK_EQUAL(resolved_a->is_ghost(), not holds_local);
+    }
+    auto const n_owners = boost::mpi::all_reduce(
+        comm, static_cast<int>(holds_local), std::plus<int>());
+    auto const n_ghost_resolutions = boost::mpi::all_reduce(
+        comm, static_cast<int>(resolved_a and resolved_a->is_ghost()),
+        std::plus<int>());
+    BOOST_CHECK_EQUAL(n_owners, 1);
+    if (comm.size() > 1) {
+      BOOST_CHECK_GE(n_ghost_resolutions, 1);
     }
   }
 
@@ -896,78 +902,73 @@ BOOST_FIXTURE_TEST_CASE(id_to_row_resolution, ParticleFactory) {
   system.on_particle_change();
 }
 
-// A collision handler resolves particles by id, then add_particle renumbers
-// store rows. A by-value view held across the add is stale. Handlers must
-// re-resolve by id after every add_particle. This test shows the stale read
-// and the correct re-resolution.
-BOOST_FIXTURE_TEST_CASE(collision_view_reresolution_regression,
-                        ParticleFactory) {
+// The non-bonded loop keeps its Verlet list as pairs of store rows. Removing
+// a particle rebuilds the store and renumbers the rows; the next loop must see
+// the remaining particle pairs. A further loop without changes reuses the
+// list.
+BOOST_FIXTURE_TEST_CASE(verlet_list_after_store_rebuild, ParticleFactory) {
   auto const comm = boost::mpi::communicator();
-  // Single-rank: deterministic cell ordering / row assignment.
-  if (comm.size() != 1) {
-    return;
-  }
   auto const box_l = 12.;
   auto &system = *espresso::system;
   system.set_box_l(Utils::Vector3d::broadcast(box_l));
   system.set_time_step(0.001);
   system.cell_structure->set_verlet_skin(0.4);
   auto &cs = *system.cell_structure;
+  cs.use_verlet_list = true;
 
-  // Place the base far along +x (a late cell) and the new particle at the
-  // origin (an early cell), so the add shifts the base's row.
-  auto const pid_base = 3;
-  auto const pid_new = 21;
-  create_particle({box_l - 1.0, 0.5, 0.5}, pid_base, 0);
-  create_particle({0.5, 0.5, 0.5}, /* filler in an early cell */ 20, 0);
-  cs.ensure_particle_store_synchronized();
+  // Particles a, b and c interact. Particle c shares the position and cell
+  // of a and comes first in that cell, so removing it moves the row of a.
+  auto const pid_a = 30;
+  auto const pid_b = 31;
+  auto const pid_c = 32;
+  create_particle({3.0, 0.5, 0.5}, pid_c, 0);
+  create_particle({3.0, 0.5, 0.5}, pid_a, 0);
+  create_particle({3.3, 0.5, 0.5}, pid_b, 0);
 
-  // Resolve the base by id and capture it by value, plus its row and the
-  // generation.
-  auto const held_view = cs.get_local_particle(pid_base);
-  BOOST_REQUIRE(held_view.has_value());
-  auto const captured_row = held_view->store_row();
-  auto const gen_before = cs.particle_store().generation();
-  BOOST_CHECK_EQUAL(held_view->id(), pid_base);
+  auto const cutoff2 = Utils::sqr(0.4);
+  auto const criterion = [cutoff2](Particle const &, Particle const &,
+                                   double const dist2) {
+    return dist2 <= cutoff2;
+  };
+  auto const pair_ids = [&]() {
+    cs.update_ghosts_and_resort_particle(Cells::DATA_PART_POSITION |
+                                         Cells::DATA_PART_PROPERTIES);
+    std::vector<std::pair<int, int>> pairs;
+    cs.non_bonded_loop(
+        [&pairs](Particle const &p1, Particle const &p2, auto const &) {
+          pairs.emplace_back(std::min(p1.id(), p2.id()),
+                             std::max(p1.id(), p2.id()));
+        },
+        criterion);
+    std::ranges::sort(pairs);
+    return pairs;
+  };
+  auto const local_row = [&cs](int pid) {
+    auto const p = cs.get_local_particle(pid);
+    return (p and not p->is_ghost()) ? p->store_row() : -1;
+  };
 
-  // Snapshot the id by value before the add.
-  auto const snapshot_id = held_view->id();
+  using Pairs = std::vector<std::pair<int, int>>;
+  auto const pairs_before = pair_ids();
+  auto const row_a_before = local_row(pid_a);
+  auto const n_ranks_with_pairs = boost::mpi::all_reduce(
+      comm,
+      static_cast<int>(pairs_before ==
+                       Pairs{{pid_a, pid_b}, {pid_a, pid_c}, {pid_b, pid_c}}),
+      std::plus<int>());
+  BOOST_REQUIRE_EQUAL(n_ranks_with_pairs, 1);
 
-  // Add a new particle into an early cell; its commit renumbers rows.
-  {
-    auto new_part = cs.make_new_particle_view();
-    new_part.id() = pid_new;
-    new_part.pos() = {0.25, 0.5, 0.5};
-    auto const added = cs.add_particle(std::move(new_part));
-    BOOST_REQUIRE(added.has_value());
-    BOOST_CHECK_EQUAL(added->id(), pid_new);
+  auto expected = pairs_before;
+  std::erase_if(expected, [pid_c](auto const &pair) {
+    return pair.first == pid_c or pair.second == pid_c;
+  });
+  remove_particle(pid_c);
+  BOOST_CHECK(pair_ids() == expected);
+  if (row_a_before != -1) {
+    BOOST_CHECK_LT(local_row(pid_a), row_a_before);
   }
 
-  // The store generation moved: the held view is now stale by contract.
-  auto const gen_after = cs.particle_store().generation();
-  BOOST_CHECK_NE(gen_before, gen_after);
-
-  // The base's row moved, so a stale read through the old row is unreliable.
-  auto const reresolved = cs.get_local_particle(pid_base);
-  BOOST_REQUIRE(reresolved.has_value());
-  BOOST_CHECK_NE(reresolved->store_row(), captured_row); // row shifted
-
-  // What the old row now holds, as a stale read would see it.
-  auto const stale_id_at_old_row =
-      cs.particle_store().id(static_cast<int>(captured_row));
-  // Re-resolution and the pre-add snapshot give the correct id.
-  BOOST_CHECK_EQUAL(reresolved->id(), pid_base);
-  BOOST_CHECK_EQUAL(snapshot_id, pid_base);
-  // The stale row holds a different id; checked so the test is not vacuous.
-  BOOST_TEST_MESSAGE("collision regression: captured_row="
-                     << captured_row << " now holds id=" << stale_id_at_old_row
-                     << " (base id=" << pid_base << ")");
-  BOOST_CHECK_NE(stale_id_at_old_row, pid_base); // stale read WOULD be wrong
-
-  remove_particle(pid_base);
-  remove_particle(pid_new);
-  remove_particle(20);
-  system.on_particle_change();
+  BOOST_CHECK(pair_ids() == expected);
 }
 
 // A store rebuild lays out the cells in order, local cells before ghost
