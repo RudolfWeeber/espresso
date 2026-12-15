@@ -26,6 +26,7 @@ namespace utf = boost::unit_test;
 #include "ParticleStoreTestFixture.hpp"
 #include "particle_management.hpp"
 
+#include "BondList.hpp"
 #include "EspressoCoreGlobalConfig.hpp"
 #include "Observable_stat.hpp"
 #include "Particle.hpp"
@@ -79,6 +80,7 @@ namespace utf = boost::unit_test;
 #include <cstdlib>
 #include <functional>
 #include <initializer_list>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -1110,14 +1112,19 @@ BOOST_FIXTURE_TEST_CASE(store_rebuild_copies_staged_rows, ParticleFactory) {
   }
   cs.resort_particles(/* global */ false);
 
-  // Give every particle a distinct velocity and move every other one to a
-  // random position.
+  // Give every particle a distinct velocity. Move every other one to a
+  // random position and give it a bond and an exclusion to its next id.
   for (int i = 0; i < n_part; ++i) {
     auto p = cs.get_local_particle(first_pid + i);
     BOOST_REQUIRE(p.has_value());
     p->v() = Utils::Vector3d{1., 2., 3.} * static_cast<double>(i);
     if (i % 2 == 1) {
       p->pos() = random_position();
+      auto const partner = first_pid + (i + 1) % n_part;
+      p->bonds().insert(BondView(0, std::span<int const>(&partner, 1u)));
+#ifdef ESPRESSO_EXCLUSIONS
+      p->exclusions().push_back(partner);
+#endif
     }
   }
   cs.resort_particles(/* global */ false, /* commit */ false);
@@ -1128,22 +1135,44 @@ BOOST_FIXTURE_TEST_CASE(store_rebuild_copies_staged_rows, ParticleFactory) {
     int id;
     Utils::Vector3d pos;
     Utils::Vector3d v;
+    // Bond id and partner ids of each bond, then the exclusions.
+    std::vector<int> sidecars;
+    bool operator==(Row const &) const = default;
+  };
+  auto const read_row = [](ParticleStore const &source, int const row) {
+    Row result{source.id(row),
+               source.position_value(row),
+               source.velocity_value(row),
+               {}};
+    for (auto const bond : source.bonds_sidecar_reference(row)) {
+      result.sidecars.push_back(bond.bond_id());
+      std::ranges::copy(bond.partner_ids(),
+                        std::back_inserter(result.sidecars));
+    }
+#ifdef ESPRESSO_EXCLUSIONS
+    result.sidecars.push_back(-1);
+    std::ranges::copy(source.exclusions_sidecar_reference(row),
+                      std::back_inserter(result.sidecars));
+#endif
+    return result;
   };
   auto const &store = cs.particle_store();
   std::vector<Row> expected_rows;
   std::size_t n_staged = 0u;
+  std::size_t n_staged_with_bonds = 0u;
   auto const plan_cell = [&](Cell const &cell) {
     for (int const row : cell.rows()) {
-      expected_rows.push_back({store.id(row), store.position_value(row),
-                               store.velocity_value(row)});
+      expected_rows.push_back(read_row(store, row));
     }
     for (auto const &staged : cell.staged()) {
       BOOST_REQUIRE(staged.source_store != nullptr);
-      auto const &source = *staged.source_store;
-      auto const row = staged.source_row;
-      expected_rows.push_back({source.id(row), source.position_value(row),
-                               source.velocity_value(row)});
+      expected_rows.push_back(
+          read_row(*staged.source_store, staged.source_row));
       ++n_staged;
+      if (not staged.source_store->bonds_sidecar_reference(staged.source_row)
+                  .empty()) {
+        ++n_staged_with_bonds;
+      }
     }
   };
   auto const &decomposition = std::as_const(cs).decomposition();
@@ -1154,15 +1183,13 @@ BOOST_FIXTURE_TEST_CASE(store_rebuild_copies_staged_rows, ParticleFactory) {
     plan_cell(*cell);
   }
   BOOST_REQUIRE_GT(n_staged, 200u);
+  BOOST_REQUIRE_GT(n_staged_with_bonds, 200u);
 
   cs.ensure_particle_store_synchronized();
 
   BOOST_REQUIRE_EQUAL(store.number_of_particles(), expected_rows.size());
   for (std::size_t i = 0u; i < expected_rows.size(); ++i) {
-    auto const row = static_cast<int>(i);
-    BOOST_CHECK_EQUAL(store.id(row), expected_rows[i].id);
-    BOOST_CHECK(store.position_value(row) == expected_rows[i].pos);
-    BOOST_CHECK(store.velocity_value(row) == expected_rows[i].v);
+    BOOST_CHECK(read_row(store, static_cast<int>(i)) == expected_rows[i]);
   }
 
   system.on_particle_change();

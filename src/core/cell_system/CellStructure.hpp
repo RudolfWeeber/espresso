@@ -195,6 +195,9 @@ private:
    *  Locals win over ghosts; among ghosts the first row wins.
    *  Valid until the next store rebuild. */
   std::vector<int> m_id_to_store_row;
+  /** Set by @ref clear_particle_index and reset by the next indexing; while
+   *  set, every entry of @c m_id_to_store_row is @c no_store_row. */
+  bool m_particle_index_cleared = false;
   /** Sentinel for an id absent on this rank. */
   static constexpr int no_store_row = -1;
   /** Sentinel for an entry that ghost rows claim during indexing. */
@@ -325,8 +328,8 @@ public:
   /**
    * @brief Clear the particles index.
    *
-   * Every entry becomes @c no_store_row; the size is kept, so the next
-   * rebuild does not reinitialize the entries serially.
+   * Every entry becomes @c no_store_row and the size is kept. The next
+   * rebuild of the index then skips its own reset.
    */
   void clear_particle_index();
 

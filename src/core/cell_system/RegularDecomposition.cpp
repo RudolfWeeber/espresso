@@ -234,7 +234,8 @@ void RegularDecomposition::resort(bool global,
                                                              n_cells);
 
   // Target of each row in a local cell range: index of the target cell in
-  // `cells`, or one of the two values below. Phase A writes every entry.
+  // `cells`, or one of the two values below. Phase A writes every entry
+  // unless it throws.
   constexpr int stays = -2;
   constexpr int not_local = -1;
   auto const target = std::make_unique_for_overwrite<int[]>(n_rows);

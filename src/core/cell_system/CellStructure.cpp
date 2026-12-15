@@ -767,10 +767,13 @@ void CellStructure::rebuild_particle_index() {
   auto const n_ids = static_cast<std::size_t>(max_id + 1);
   auto const n_kept = std::min(m_id_to_store_row.size(), n_ids);
   m_id_to_store_row.resize(n_ids, no_store_row);
-  Kokkos::parallel_for(
-      "particle_index_reset", Policy(std::size_t{0}, n_kept),
-      [this](std::size_t const id) { m_id_to_store_row[id] = no_store_row; });
-  Kokkos::DefaultHostExecutionSpace().fence();
+  if (not m_particle_index_cleared) {
+    Kokkos::parallel_for(
+        "particle_index_reset", Policy(std::size_t{0}, n_kept),
+        [this](std::size_t const id) { m_id_to_store_row[id] = no_store_row; });
+    Kokkos::DefaultHostExecutionSpace().fence();
+  }
+  m_particle_index_cleared = false;
   // Local ids are unique, so each entry has a single writer.
   Kokkos::parallel_for(
       "particle_index_locals", locals, [this, &store](std::size_t const row) {
@@ -785,6 +788,7 @@ void CellStructure::rebuild_particle_index() {
 }
 
 void CellStructure::clear_particle_index() {
+  m_particle_index_cleared = true;
   if (m_id_to_store_row.empty()) {
     return;
   }
@@ -798,6 +802,7 @@ void CellStructure::clear_particle_index() {
 
 void CellStructure::index_ghost_particles() {
   assert(not m_particle_store.is_dirty());
+  m_particle_index_cleared = false;
   using Policy = Kokkos::RangePolicy<Kokkos::DefaultHostExecutionSpace>;
   auto const &store = std::as_const(m_particle_store);
   auto const n_total = store.number_of_particles();
@@ -1160,8 +1165,8 @@ void CellStructure::resort_particles(bool global_flag, bool commit) {
     CellParticleStorage::resize_ghost_storage(*cell, 0ul);
   }
 
-  // The particle index is empty, so the next commit must rebuild it even if
-  // no particle moves.
+  // The particle index holds no rows, so the next commit must rebuild it even
+  // if no particle moves.
   mark_particle_store_dirty();
   m_decomposition->resort(global_flag, make_migration_staging());
 

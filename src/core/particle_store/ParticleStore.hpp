@@ -144,7 +144,8 @@ public:
    * @p destination_row of this store. @p source may be @c *this.
    *
    * The field set must stay identical in @ref seed_default_row,
-   * @ref copy_row, @ref permute_rebuild and the MigrationPack wire format.
+   * @ref copy_row and @ref permute_rebuild. The MigrationPack wire format
+   * carries the same fields except rattle_correction.
    */
   void copy_row(ParticleStore const &source, int source_row,
                 int destination_row);
