@@ -20,6 +20,7 @@
 #pragma once
 
 #include "BondList.hpp"
+#include "Particle.hpp"
 #include "cell_system/CellStructure.hpp"
 #include "particle_node.hpp"
 #include "particle_store/VectorReference.hpp"
@@ -27,8 +28,21 @@
 
 #include <utils/Vector.hpp>
 
+#include <cstddef>
 #include <optional>
+#include <type_traits>
 #include <vector>
+
+namespace detail {
+/** Plain value type of a @ref Particle getter's return type. */
+template <typename R> struct ParticlePropertyValue {
+  using type = std::remove_cvref_t<R>;
+};
+template <class T, std::size_t N, class Value>
+struct ParticlePropertyValue<StridedReference<T, N, Value>> {
+  using type = Value;
+};
+} // namespace detail
 
 /** Fixture to create particles during a test and remove them at the end. */
 struct ParticleFactory {
@@ -52,74 +66,28 @@ struct ParticleFactory {
 
   void insert_particle_bond(int p_id, int bond_id,
                             std::vector<int> const &partner_ids) const {
-    auto &system = System::get_system();
-    // get_local_particle needs a synchronized store.
-    system.cell_structure->ensure_particle_store_synchronized();
-    auto p = system.cell_structure->get_local_particle(p_id);
+    auto p = local_particle(p_id);
     if (p and not p->is_ghost()) {
       p->bonds().insert(BondView(bond_id, partner_ids));
     }
-    system.on_particle_change();
+    System::get_system().on_particle_change();
   }
 
-  template <typename T>
-  void set_particle_property(int p_id, T &(Particle::*getter)(),
-                             T const &value) const {
-    auto &system = System::get_system();
-    // get_local_particle needs a synchronized store.
-    system.cell_structure->ensure_particle_store_synchronized();
-    auto p = system.cell_structure->get_local_particle(p_id);
-    if (p) {
+  template <typename R>
+  void set_particle_property(
+      int p_id, R (Particle::*getter)(),
+      typename detail::ParticlePropertyValue<R>::type const &value) const {
+    if (auto p = local_particle(p_id)) {
       ((*p).*getter)() = value;
     }
   }
 
-  /** Overload for write-through proxies returned by value (force/torque). */
-  void set_particle_property(int p_id, VectorReference (Particle::*getter)(),
-                             Utils::Vector3d const &value) const {
-    auto &system = System::get_system();
-    system.cell_structure->ensure_particle_store_synchronized();
-    auto p = system.cell_structure->get_local_particle(p_id);
-    if (p) {
-      ((*p).*getter)() = value;
-    }
-  }
-
-  /** Overload for the integer-column proxy (image box). */
-  void set_particle_property(int p_id,
-                             IntegerVectorReference (Particle::*getter)(),
-                             Utils::Vector3i const &value) const {
-    auto &system = System::get_system();
-    system.cell_structure->ensure_particle_store_synchronized();
-    auto p = system.cell_structure->get_local_particle(p_id);
-    if (p) {
-      ((*p).*getter)() = value;
-    }
-  }
-
-  template <typename T>
-  auto get_particle_property(int p_id, T &(Particle::*getter)()) const {
-    auto &system = System::get_system();
-    // get_local_particle needs a synchronized store.
-    system.cell_structure->ensure_particle_store_synchronized();
-    auto p = system.cell_structure->get_local_particle(p_id);
-    std::optional<T> opt = std::nullopt;
-    if (p) {
-      opt = ((*p).*getter)();
-    }
-    return opt;
-  }
-
-  /** Overload for write-through proxies (force/torque); returns a plain
-   *  @ref Utils::Vector3d. */
-  auto get_particle_property(int p_id,
-                             VectorReference (Particle::*getter)()) const {
-    auto &system = System::get_system();
-    system.cell_structure->ensure_particle_store_synchronized();
-    auto p = system.cell_structure->get_local_particle(p_id);
-    std::optional<Utils::Vector3d> opt = std::nullopt;
-    if (p) {
-      opt = Utils::Vector3d(((*p).*getter)());
+  template <typename R>
+  auto get_particle_property(int p_id, R (Particle::*getter)()) const {
+    using Value = typename detail::ParticlePropertyValue<R>::type;
+    std::optional<Value> opt = std::nullopt;
+    if (auto p = local_particle(p_id)) {
+      opt = Value(((*p).*getter)());
     }
     return opt;
   }
@@ -133,4 +101,12 @@ struct ParticleFactory {
 
 private:
   std::vector<int> particle_cache;
+
+  /** Resolve @p p_id on this rank; empty if the rank does not hold it. */
+  static std::optional<Particle> local_particle(int p_id) {
+    auto &cell_structure = *System::get_system().cell_structure;
+    // get_local_particle needs a synchronized store.
+    cell_structure.ensure_particle_store_synchronized();
+    return cell_structure.get_local_particle(p_id);
+  }
 };
