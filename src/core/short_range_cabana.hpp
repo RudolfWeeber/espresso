@@ -48,18 +48,25 @@
 ESPRESSO_ATTR_ALWAYS_INLINE inline void
 commit_particle(Particle const &p, auto const index,
                 CellStructure::AoSoA_pack &aosoa, bool const rebuild) {
-  // Always commit: positions, velocities, charges, directors, dipm
+  // Always commit: positions, velocities, and the allocated ones of charges,
+  // directors, dipm
   aosoa.set_vector_at(aosoa.position, index, p.pos());
 #ifdef ESPRESSO_ELECTROSTATICS
-  aosoa.charge(index) = p.q();
+  if (aosoa.with_charge) {
+    aosoa.charge(index) = p.q();
+  }
 #endif
   aosoa.set_vector_at(aosoa.velocity, index, p.v());
 #if defined(ESPRESSO_GAY_BERNE) or defined(ESPRESSO_DIPOLES)
-  aosoa.set_vector_at(aosoa.director, index,
-                      Utils::convert_quaternion_to_director(p.quat()));
+  if (aosoa.with_director) {
+    aosoa.set_vector_at(aosoa.director, index,
+                        Utils::convert_quaternion_to_director(p.quat()));
+  }
 #endif
 #ifdef ESPRESSO_DIPOLES
-  aosoa.dipm(index) = p.dipm();
+  if (aosoa.with_dipm) {
+    aosoa.dipm(index) = p.dipm();
+  }
 #endif
 
   // Only commit on rebuild: id, type
@@ -68,7 +75,9 @@ commit_particle(Particle const &p, auto const index,
     aosoa.type(index) = p.type();
     aosoa.set_vector_at(aosoa.image, index, p.image_box());
 #ifdef ESPRESSO_MASS
-    aosoa.mass(index) = p.mass();
+    if (aosoa.with_mass) {
+      aosoa.mass(index) = p.mass();
+    }
 #endif
   }
 
@@ -500,6 +509,9 @@ update_aosoa_charges(CellStructure &cell_structure) {
   auto const &unique_particles = cell_structure.get_unique_particles();
   auto const n_part = unique_particles.size();
   auto &aosoa = cell_structure.get_aosoa();
+  if (not aosoa.with_charge) {
+    return;
+  }
 
   kokkos_parallel_range_for<execution_space>(
       "Views update charges", std::size_t{0}, n_part,
