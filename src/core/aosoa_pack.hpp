@@ -32,6 +32,7 @@
 #include <atomic>
 #include <cstdint>
 #include <span>
+#include <string>
 #include <type_traits>
 
 struct CellStructure::AoSoA_pack {
@@ -65,10 +66,6 @@ struct CellStructure::AoSoA_pack {
 
   AoSoA_pack() = default;
 
-
-  /** Views are only reallocated when they are too small, with 1/8 headroom,
-   *  since the number of particles changes at almost every Verlet rebuild.
-   */
   /** @name Optional fields
    * Allocated and committed only while a kernel can read them (see
    * @ref CellStructure::required_aosoa_fields). Once allocated, a field keeps
@@ -110,7 +107,8 @@ struct CellStructure::AoSoA_pack {
                                 bool const needed) {
       with = with or needed;
       if (with and view.extent(0) < capacity) {
-        view = std::remove_cvref_t<decltype(view)>(label, capacity);
+        view = std::remove_cvref_t<decltype(view)>(std::string(label),
+                                                   capacity);
       }
     };
 #ifdef ESPRESSO_ELECTROSTATICS
