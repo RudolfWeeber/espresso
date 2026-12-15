@@ -324,8 +324,11 @@ public:
 
   /**
    * @brief Clear the particles index.
+   *
+   * Every entry becomes @c no_store_row; the size is kept, so the next
+   * rebuild does not reinitialize the entries serially.
    */
-  void clear_particle_index() { m_id_to_store_row.clear(); }
+  void clear_particle_index();
 
   /**
    * @brief Add ghosts to the particle index.

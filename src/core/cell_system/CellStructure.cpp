@@ -420,9 +420,9 @@ void CellStructure::set_index_map() {
   // The maximum of an empty range is the lowest int.
   max_id = std::max(max_id, -1);
 
-  // Each pack row writes its view to its scanned slot.
+  // Each pack row writes its view to its scanned slot. The scan assigns
+  // every slot, so the resize constructs only the new slots.
   auto &views = m_unique_particle_views;
-  views.clear();
   views.resize(static_cast<std::size_t>(n_unique));
   Kokkos::parallel_scan(
       "index_map_views", Policy(std::size_t{0}, n_total),
@@ -764,7 +764,13 @@ void CellStructure::rebuild_particle_index() {
       },
       Kokkos::Max<int>(max_id));
   max_id = std::max(max_id, -1);
-  m_id_to_store_row.assign(static_cast<std::size_t>(max_id + 1), no_store_row);
+  auto const n_ids = static_cast<std::size_t>(max_id + 1);
+  auto const n_kept = std::min(m_id_to_store_row.size(), n_ids);
+  m_id_to_store_row.resize(n_ids, no_store_row);
+  Kokkos::parallel_for(
+      "particle_index_reset", Policy(std::size_t{0}, n_kept),
+      [this](std::size_t const id) { m_id_to_store_row[id] = no_store_row; });
+  Kokkos::DefaultHostExecutionSpace().fence();
   // Local ids are unique, so each entry has a single writer.
   Kokkos::parallel_for(
       "particle_index_locals", locals, [this, &store](std::size_t const row) {
@@ -776,6 +782,18 @@ void CellStructure::rebuild_particle_index() {
   // Keep the ghosts already filled by ghosts_update; new ghost rows have id -1
   // and are indexed after the next ghosts_update.
   index_ghost_particles();
+}
+
+void CellStructure::clear_particle_index() {
+  if (m_id_to_store_row.empty()) {
+    return;
+  }
+  Kokkos::parallel_for(
+      "particle_index_clear",
+      Kokkos::RangePolicy<Kokkos::DefaultHostExecutionSpace>(
+          std::size_t{0}, m_id_to_store_row.size()),
+      [this](std::size_t const id) { m_id_to_store_row[id] = no_store_row; });
+  Kokkos::DefaultHostExecutionSpace().fence();
 }
 
 void CellStructure::index_ghost_particles() {
