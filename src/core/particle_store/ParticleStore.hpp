@@ -276,7 +276,6 @@ public:
   auto id_view() { return m_id.view_host(); }
   int &mol_id(int const row) { return scalar_reference(m_mol_id, row); }
   int mol_id(int const row) const { return scalar_value(m_mol_id, row); }
-  auto mol_id_view() { return m_mol_id.view_host(); }
   int &type(int const row) { return scalar_reference(m_type, row); }
   int type(int const row) const { return scalar_value(m_type, row); }
   int &propagation(int const row) {

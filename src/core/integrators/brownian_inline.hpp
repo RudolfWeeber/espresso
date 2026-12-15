@@ -23,22 +23,18 @@
 
 #include "config/config.hpp"
 
-#include "Particle.hpp"
-#include "particle_store/VectorReference.hpp"
 #include "rotation.hpp"
 #include "thermostat.hpp"
 #include "thermostats/brownian_inline.hpp"
 
 #include <utils/Vector.hpp>
-#include <utils/quaternion.hpp>
 
 inline void brownian_dynamics_propagator(BrownianThermostat const &brownian,
                                          Particle &p, double time_step,
                                          double kT) {
-  VectorReference pos = p.pos();
-  pos += bd_drag(brownian.gamma, p, time_step);
+  p.pos() += bd_drag(brownian.gamma, p, time_step);
   p.v() = bd_drag_vel(brownian.gamma, p);
-  pos += bd_random_walk(brownian, p, time_step, kT);
+  p.pos() += bd_random_walk(brownian, p, time_step, kT);
   p.v() += bd_random_walk_vel(brownian, p);
 }
 
@@ -50,10 +46,9 @@ inline void brownian_dynamics_rotator(BrownianThermostat const &brownian,
     return;
   Utils::Vector3d const torque_lab = p.torque();
   convert_torque_to_body_frame_apply_fix(p);
-  QuaternionReference quat = p.quat();
-  quat = bd_drag_rot(brownian.gamma_rotation, p, time_step);
+  p.quat() = bd_drag_rot(brownian.gamma_rotation, p, time_step);
   p.omega() = bd_drag_vel_rot(brownian.gamma_rotation, p);
-  quat = bd_random_walk_rot(brownian, p, time_step, kT);
+  p.quat() = bd_random_walk_rot(brownian, p, time_step, kT);
   p.omega() += bd_random_walk_vel_rot(brownian, p);
   p.torque() = torque_lab;
 }

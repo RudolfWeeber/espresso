@@ -135,24 +135,17 @@ convert_dip_to_quat(const Utils::Vector3d &dip) {
 /** Rotate the particle p around the body-frame defined NORMALIZED axis
  *  @p aBodyFrame by amount @p phi.
  */
-inline Utils::Quaternion<double> local_rotate_particle_body(
-    Utils::Quaternion<double> const &quat, std::uint8_t const rotation,
-    const Utils::Vector3d &axis_body_frame, const double phi) {
-  // Rotation turned off entirely?
-  if (rotation == 0u)
-    return quat;
-  if (std::abs(phi) > std::numeric_limits<double>::epsilon())
-    return quat * boost::qvm::rot_quat(mask(rotation, axis_body_frame), phi);
-  return quat;
-}
-
-/** @brief Overload of @ref local_rotate_particle_body taking a particle. */
 inline Utils::Quaternion<double>
 local_rotate_particle_body(Particle const &p,
                            const Utils::Vector3d &axis_body_frame,
                            const double phi) {
-  return local_rotate_particle_body(p.quat(), p.rotation(), axis_body_frame,
-                                    phi);
+  // Rotation turned off entirely?
+  if (!p.can_rotate())
+    return p.quat();
+  if (std::abs(phi) > std::numeric_limits<double>::epsilon())
+    return p.quat() *
+           boost::qvm::rot_quat(mask(p.rotation(), axis_body_frame), phi);
+  return p.quat();
 }
 
 /** Rotate the particle p around the NORMALIZED axis aSpaceFrame by amount phi
