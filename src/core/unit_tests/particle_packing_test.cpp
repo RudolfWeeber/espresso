@@ -31,6 +31,7 @@
 #include "BoxGeometry.hpp"
 #include "Particle.hpp"
 #include "cell_system/Cell.hpp"
+#include "ghost_cell_fixture.hpp"
 #include "ghosts.hpp"
 #include "ghosts/particle_packing.hpp"
 
@@ -46,6 +47,36 @@
 BOOST_TEST_GLOBAL_CONFIGURATION(KokkosGlobalConfig);
 
 using namespace GhostComm;
+
+namespace {
+/** Two local cells of three particles each, some of which leave the box after
+ *  the shift, and two ghost cells of the same sizes that receive them. */
+struct ShiftFixture {
+  BoxGeometry box;
+  GhostTest::CellFixture cells{{3u, 3u, 3u, 3u}, 2u};
+  std::array<Cell *, 2> local_cells{{cells.ptr(0u), cells.ptr(1u)}};
+  std::array<Cell *, 2> ghost_cells{{cells.ptr(2u), cells.ptr(3u)}};
+  Utils::Vector3d const shift{10., 0., -10.};
+
+  ShiftFixture() {
+    box.set_length({10., 10., 10.});
+    int id = 0;
+    for (std::size_t c = 0u; c < local_cells.size(); ++c) {
+      for (std::size_t i = 0u; i < 3u; ++i, ++id) {
+        auto p = cells.particle(c, i);
+        p.id() = id;
+        p.pos() = Utils::Vector3d{0.5 + 3. * static_cast<double>(i),
+                                  9.5 - 0.7 * id, 0.1 * id};
+        p.image_box() = Utils::Vector3i{id, -id, 2 * id};
+#ifdef ESPRESSO_BOND_CONSTRAINT
+        p.pos_last_time_step() =
+            Utils::Vector3d(p.pos()) - Utils::Vector3d{0.01, 0.02, 0.03};
+#endif
+      }
+    }
+  }
+};
+} // namespace
 
 BOOST_AUTO_TEST_CASE(transmit_size) {
   BoxGeometry box;
@@ -64,6 +95,56 @@ BOOST_AUTO_TEST_CASE(transmit_size) {
       calc_transmit_size(box, GHOSTTRANS_POSITION | GHOSTTRANS_POS_LAST),
       pos_size + sizeof(Utils::Vector3d));
 #endif
+  ShiftFixture f;
+  BOOST_CHECK_EQUAL(
+      calc_transmit_size(f.local_cells, f.box, GHOSTTRANS_POSITION),
+      6u * pos_size);
+  BOOST_CHECK_EQUAL(
+      calc_transmit_size(f.local_cells, f.box, GHOSTTRANS_PARTNUM),
+      2u * sizeof(unsigned int));
+  for (auto const parts : {GHOSTTRANS_POSITION, GHOSTTRANS_PARTNUM}) {
+    CommBuf buf;
+    pack_cells(buf, f.local_cells, f.shift, f.box, parts);
+    BOOST_CHECK_EQUAL(buf.size(),
+                      calc_transmit_size(f.local_cells, f.box, parts));
+  }
+}
+
+/* The receiver sees the shifted, folded position and image box. */
+BOOST_AUTO_TEST_CASE(position_round_trip) {
+  ShiftFixture f;
+  std::vector<unsigned> const data_parts{
+      GHOSTTRANS_POSITION,
+#ifdef ESPRESSO_BOND_CONSTRAINT
+      GHOSTTRANS_POSITION | GHOSTTRANS_POS_LAST,
+#endif
+  };
+  for (auto const parts : data_parts) {
+    CommBuf buf;
+    pack_cells(buf, f.local_cells, f.shift, f.box, parts);
+    unpack_cells(buf, f.ghost_cells, f.box, parts);
+    for (std::size_t c = 0u; c < f.local_cells.size(); ++c) {
+      for (std::size_t i = 0u; i < 3u; ++i) {
+        auto const src = f.cells.particle(c, i);
+        auto const dst = f.cells.particle(c + f.local_cells.size(), i);
+        Utils::Vector3d pos = Utils::Vector3d(src.pos()) + f.shift;
+        Utils::Vector3i img = src.image_box();
+        f.box.fold_position(pos, img);
+        BOOST_CHECK_EQUAL(Utils::Vector3d(dst.pos()), pos);
+        BOOST_CHECK_EQUAL(Utils::Vector3i(dst.image_box()), img);
+#ifdef ESPRESSO_BOND_CONSTRAINT
+        if (parts & GHOSTTRANS_POS_LAST) {
+          // sent unshifted
+          BOOST_CHECK_EQUAL(Utils::Vector3d(dst.pos_last_time_step()),
+                            Utils::Vector3d(src.pos_last_time_step()));
+        } else {
+          BOOST_CHECK_EQUAL(Utils::Vector3d(dst.pos_last_time_step()),
+                            Utils::Vector3d{});
+        }
+#endif
+      }
+    }
+  }
 }
 
 namespace {
