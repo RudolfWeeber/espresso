@@ -32,6 +32,7 @@
 #include <atomic>
 #include <cstdint>
 #include <span>
+#include <type_traits>
 
 struct CellStructure::AoSoA_pack {
   using PositionViewType =
@@ -64,56 +65,74 @@ struct CellStructure::AoSoA_pack {
 
   AoSoA_pack() = default;
 
-  AoSoA_pack(std::size_t num_particles) { resize(num_particles); }
+
+  /** Views are only reallocated when they are too small, with 1/8 headroom,
+   *  since the number of particles changes at almost every Verlet rebuild.
+   */
+  /** @name Optional fields
+   * Allocated and committed only while a kernel can read them (see
+   * @ref CellStructure::required_aosoa_fields). Once allocated, a field keeps
+   * the extent of the always-present fields.
+   */
+  /**@{*/
+  bool with_charge = false;
+  bool with_director = false;
+  bool with_dipm = false;
+  bool with_mass = false;
+  /**@}*/
 
   /** Views are only reallocated when they are too small, with 1/8 headroom,
    *  since the number of particles changes at almost every Verlet rebuild.
    */
   HOST_ONLY_QUALIFIER
-  void resize(std::size_t num_particles) {
+  void resize(std::size_t num_particles, AoSoAFields const &required) {
     size = num_particles;
     if (position.extent(0) == 0) {
       // First allocation
       position = PositionViewType("position", num_particles);
       image = ImageViewType("image", num_particles);
-#ifdef ESPRESSO_ELECTROSTATICS
-      charge = ChargeViewType("charge", num_particles);
-#endif
       id = IdViewType("id", num_particles);
       type = TypeViewType("type", num_particles);
-#ifdef ESPRESSO_MASS
-      mass = MassViewType("mass", num_particles);
-#endif
       flags = FlagsViewType("flags", num_particles);
       velocity = PositionViewType("velocity", num_particles);
-#if defined(ESPRESSO_GAY_BERNE) or defined(ESPRESSO_DIPOLES)
-      director = DirectorViewType("director", num_particles);
-#endif
-#ifdef ESPRESSO_DIPOLES
-      dipm = DipmViewType("dipm", num_particles);
-#endif
     } else if (position.extent(0) < num_particles) {
       // Reallocation
       num_particles += num_particles / 8u;
       Kokkos::realloc(position, num_particles);
       Kokkos::realloc(image, num_particles);
-#ifdef ESPRESSO_ELECTROSTATICS
-      Kokkos::realloc(charge, num_particles);
-#endif
       Kokkos::realloc(id, num_particles);
       Kokkos::realloc(type, num_particles);
-#ifdef ESPRESSO_MASS
-      Kokkos::realloc(mass, num_particles);
-#endif
       Kokkos::realloc(flags, num_particles);
       Kokkos::realloc(velocity, num_particles);
+    }
+    auto const capacity = position.extent(0);
+    auto const fit = [capacity](auto &view, char const *label, bool &with,
+                                bool const needed) {
+      with = with or needed;
+      if (with and view.extent(0) < capacity) {
+        view = std::remove_cvref_t<decltype(view)>(label, capacity);
+      }
+    };
+#ifdef ESPRESSO_ELECTROSTATICS
+    fit(charge, "charge", with_charge, required.charge);
+#endif
+#ifdef ESPRESSO_MASS
+    fit(mass, "mass", with_mass, required.mass);
+#endif
 #if defined(ESPRESSO_GAY_BERNE) or defined(ESPRESSO_DIPOLES)
-      Kokkos::realloc(director, num_particles);
+    fit(director, "director", with_director, required.director);
 #endif
 #ifdef ESPRESSO_DIPOLES
-      Kokkos::realloc(dipm, num_particles);
+    fit(dipm, "dipm", with_dipm, required.dipm);
 #endif
-    }
+  }
+
+  /** Whether all fields in @p required are allocated. */
+  bool has_fields(AoSoAFields const &required) const {
+    return (with_charge or not required.charge) and
+           (with_director or not required.director) and
+           (with_dipm or not required.dipm) and
+           (with_mass or not required.mass);
   }
 
   template <typename array_layout, typename T, std::size_t N>

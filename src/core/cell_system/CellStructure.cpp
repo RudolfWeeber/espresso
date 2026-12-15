@@ -33,7 +33,11 @@
 #include "Particle.hpp"
 #include "aosoa_pack.hpp"
 #include "cell_system/CellStructureType.hpp"
+#include "bonded_interactions/bonded_interaction_data.hpp"
 #include "communication.hpp"
+#include "electrostatics/coulomb.hpp"
+#include "magnetostatics/dipoles.hpp"
+#include "nonbonded_interactions/nonbonded_interaction_data.hpp"
 #include "errorhandling.hpp"
 #include "ghosts.hpp"
 #include "ghosts/HaloExchange.hpp"
@@ -144,6 +148,31 @@ static auto estimate_max_counts(double pair_cutoff,
   return max_counts;
 }
 
+CellStructure::AoSoAFields CellStructure::required_aosoa_fields() const {
+  [[maybe_unused]] auto const &system = get_system();
+  AoSoAFields fields{};
+  [[maybe_unused]] auto const any_bonds = not system.bonded_ias->empty();
+#ifdef ESPRESSO_ELECTROSTATICS
+  fields.charge = any_bonds or system.coulomb.impl->solver.has_value();
+#endif
+#ifdef ESPRESSO_MASS
+  fields.mass = any_bonds;
+#endif
+#ifdef ESPRESSO_DIPOLES
+  fields.dipm = system.dipoles.impl->solver.has_value();
+  fields.director = fields.dipm;
+#endif
+#ifdef ESPRESSO_GAY_BERNE
+  fields.director = fields.director or system.nonbonded_ias->pair_potential_active(
+                                           PairPotential::GayBerne);
+#endif
+  return fields;
+}
+
+bool CellStructure::aosoa_has_required_fields() const {
+  return not m_aosoa or m_aosoa->has_fields(required_aosoa_fields());
+}
+
 void CellStructure::rebuild_local_properties(double const pair_cutoff) {
 #ifdef ESPRESSO_CALIPER
   ESPRESSO_CALI_MARK_FUNCTION;
@@ -154,8 +183,11 @@ void CellStructure::rebuild_local_properties(double const pair_cutoff) {
   auto const local_box_volume = system.local_geo->volume();
   // Limit: local and ghost particles over the local box volume, which
   // overestimates the density of a homogeneous system (the ghosts are outside
-  // of the local box). Start from the local particles only, or from the
-  // longest row of the last list plus 1/8 (see rebuild_verlet_list_cabana()).
+  // of the local box). The first list starts from the local particles only,
+  // later lists from the longest row of the last list plus 1/4: the rows of
+  // the half list are much shorter than the density estimate (about 1/4 of
+  // it in a liquid). A row that does not fit triggers a refill at the limit
+  // (see rebuild_verlet_list_cabana()).
   m_verlet_max_counts_limit =
       estimate_max_counts(pair_cutoff, num_part, local_box_volume, num_part);
 #ifdef ESPRESSO_COLLISION_DETECTION
@@ -165,10 +197,15 @@ void CellStructure::rebuild_local_properties(double const pair_cutoff) {
   }
 #endif
   auto const max_counts = std::min(
-      std::max(estimate_max_counts(pair_cutoff, num_part, local_box_volume,
-                                   get_num_local_particles_cached()),
-               m_verlet_max_counts_hint + m_verlet_max_counts_hint / 8u),
+      m_verlet_max_counts_hint > 0u
+          ? m_verlet_max_counts_hint + m_verlet_max_counts_hint / 4u + 2u
+          : estimate_max_counts(pair_cutoff, num_part, local_box_volume,
+                                get_num_local_particles_cached()),
       m_verlet_max_counts_limit);
+  // Only the local particles have rows: the first particle of each pair is
+  // a local one (see link_cell_kokkos()), and the local particles are the
+  // first entries of the unique particles.
+  auto const num_rows = get_num_unique_local_particles();
   if (m_local_force) { // local properties are reallocated
     if (get_local_force().extent(0) == num_part) {
       // Extents unchanged (always the case with a single MPI rank): zero the
@@ -201,9 +238,9 @@ void CellStructure::rebuild_local_properties(double const pair_cutoff) {
 #endif
     }
     // Resize particle views using AoSoA_pack's resize method
-    m_aosoa->resize(num_part);
+    m_aosoa->resize(num_part, required_aosoa_fields());
     kokkos_deep_copy(execution_space{}, m_aosoa->flags, uint8_t{0});
-    m_verlet_list_cabana->reallocData(num_part, max_counts);
+    m_verlet_list_cabana->reallocData(num_rows, max_counts);
   } else { // local properties are initialized
     m_local_force = std::make_unique<ForceType>("local_force", num_part);
     m_scatter_force.emplace(
@@ -223,11 +260,11 @@ void CellStructure::rebuild_local_properties(double const pair_cutoff) {
 #endif
     // Create AoSoA_pack and initialize with resize
     m_aosoa = std::make_unique<AoSoA_pack>();
-    m_aosoa->resize(num_part);
+    m_aosoa->resize(num_part, required_aosoa_fields());
     kokkos_deep_copy(execution_space{}, m_aosoa->flags, uint8_t{0});
 
     m_verlet_list_cabana =
-        std::make_unique<ListType>(0ul, num_part, max_counts);
+        std::make_unique<ListType>(0ul, num_rows, max_counts);
   }
 #ifdef ESPRESSO_NPT
   if (not m_local_virial) {
