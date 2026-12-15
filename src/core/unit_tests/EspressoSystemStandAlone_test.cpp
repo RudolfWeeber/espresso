@@ -82,6 +82,7 @@ namespace utf = boost::unit_test;
 #include <limits>
 #include <memory>
 #include <optional>
+#include <random>
 #include <span>
 #include <stdexcept>
 #include <unordered_map>
@@ -1077,6 +1078,91 @@ BOOST_FIXTURE_TEST_CASE(plan_store_rebuild_order, ParticleFactory) {
     check_range(*cell);
   }
   BOOST_CHECK(expected_range == expected_ranges.end());
+
+  system.on_particle_change();
+}
+
+// The store rebuild copies every staged row into its planned row, also when
+// there are many more staged rows than threads.
+BOOST_FIXTURE_TEST_CASE(store_rebuild_copies_staged_rows, ParticleFactory) {
+  auto const comm = boost::mpi::communicator();
+  // Single-rank: deterministic cell ordering / row assignment.
+  if (comm.size() != 1) {
+    return;
+  }
+  auto const box_l = 12.;
+  auto &system = *espresso::system;
+  system.set_box_l(Utils::Vector3d::broadcast(box_l));
+  system.set_time_step(0.001);
+  system.cell_structure->set_verlet_skin(0.4);
+  auto &cs = *system.cell_structure;
+
+  constexpr int n_part = 800;
+  constexpr int first_pid = 1000;
+  std::mt19937 rng(7u);
+  std::uniform_real_distribution<double> coordinate(0., box_l);
+  auto const random_position = [&]() {
+    return Utils::Vector3d{coordinate(rng), coordinate(rng), coordinate(rng)};
+  };
+  for (int i = 0; i < n_part; ++i) {
+    create_particle(random_position(), first_pid + i, 0);
+  }
+  cs.resort_particles(/* global */ false);
+
+  // Give every particle a distinct velocity and move every other one to a
+  // random position.
+  for (int i = 0; i < n_part; ++i) {
+    auto p = cs.get_local_particle(first_pid + i);
+    BOOST_REQUIRE(p.has_value());
+    p->v() = Utils::Vector3d{1., 2., 3.} * static_cast<double>(i);
+    if (i % 2 == 1) {
+      p->pos() = random_position();
+    }
+  }
+  cs.resort_particles(/* global */ false, /* commit */ false);
+
+  // Expected rows: per cell, the live rows in old order, then the staged
+  // rows; local cells before ghost cells.
+  struct Row {
+    int id;
+    Utils::Vector3d pos;
+    Utils::Vector3d v;
+  };
+  auto const &store = cs.particle_store();
+  std::vector<Row> expected_rows;
+  std::size_t n_staged = 0u;
+  auto const plan_cell = [&](Cell const &cell) {
+    for (int const row : cell.rows()) {
+      expected_rows.push_back({store.id(row), store.position_value(row),
+                               store.velocity_value(row)});
+    }
+    for (auto const &staged : cell.staged()) {
+      BOOST_REQUIRE(staged.source_store != nullptr);
+      auto const &source = *staged.source_store;
+      auto const row = staged.source_row;
+      expected_rows.push_back({source.id(row), source.position_value(row),
+                               source.velocity_value(row)});
+      ++n_staged;
+    }
+  };
+  auto const &decomposition = std::as_const(cs).decomposition();
+  for (auto const *cell : decomposition.local_cells()) {
+    plan_cell(*cell);
+  }
+  for (auto const *cell : decomposition.ghost_cells()) {
+    plan_cell(*cell);
+  }
+  BOOST_REQUIRE_GT(n_staged, 200u);
+
+  cs.ensure_particle_store_synchronized();
+
+  BOOST_REQUIRE_EQUAL(store.number_of_particles(), expected_rows.size());
+  for (std::size_t i = 0u; i < expected_rows.size(); ++i) {
+    auto const row = static_cast<int>(i);
+    BOOST_CHECK_EQUAL(store.id(row), expected_rows[i].id);
+    BOOST_CHECK(store.position_value(row) == expected_rows[i].pos);
+    BOOST_CHECK(store.velocity_value(row) == expected_rows[i].v);
+  }
 
   system.on_particle_change();
 }

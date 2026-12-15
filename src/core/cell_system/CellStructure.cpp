@@ -671,11 +671,20 @@ void CellStructure::ensure_particle_store_synchronized() {
   m_particle_store.permute_rebuild(plan.permutation, plan.number_of_local_rows,
                                    n_total - plan.number_of_local_rows);
 
-  // Copy staged rows; new ghost rows stay at defaults.
-  for (auto const &copy : plan.staged_copies) {
-    m_particle_store.copy_row(*copy.source_store, copy.source_row,
-                              copy.destination_row);
-  }
+  // Copy staged rows; new ghost rows stay at defaults. The destination rows
+  // are distinct and the source rows belong to other stores, so each copy
+  // runs independently.
+  Kokkos::parallel_for("copy_staged_rows",
+                       Kokkos::RangePolicy<Kokkos::DefaultHostExecutionSpace>(
+                           std::size_t{0}, plan.staged_copies.size()),
+                       [this, &plan](std::size_t const i) {
+                         auto const &copy = plan.staged_copies[i];
+                         assert(copy.source_store != &m_particle_store);
+                         m_particle_store.copy_row(*copy.source_store,
+                                                   copy.source_row,
+                                                   copy.destination_row);
+                       });
+  Kokkos::DefaultHostExecutionSpace().fence();
 
   // Write the new ranges back onto the cells.
   assert(plan.cell_ranges.size() == number_of_store_cells());
