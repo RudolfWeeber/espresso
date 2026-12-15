@@ -95,31 +95,29 @@ void LocalBondState::clear_new_bonds() {
   new_dihedral_ids.clear();
 }
 
-void LocalBondState::add_new_bond(
-    int bond_id, std::vector<int> const &particle_ids,
-    Kokkos::View<int *, execution_space> const &id_to_index) {
+void LocalBondState::add_new_bond(int bond_id,
+                                  std::vector<int> const &particle_indices) {
 #ifndef NDEBUG
-  for (auto pid : particle_ids) {
-    assert(pid >= 0 and static_cast<std::size_t>(pid) < id_to_index.extent(0));
-    assert(id_to_index(pid) != -1);
+  for (auto index : particle_indices) {
+    assert(index >= 0);
   }
 #endif // not NDEBUG
-  if (particle_ids.size() == 2u) {
+  if (particle_indices.size() == 2u) {
     new_pair_list.reserve(new_pair_list.size() + 2u);
-    for (auto pid : particle_ids)
-      new_pair_list.emplace_back(id_to_index(pid));
+    for (auto index : particle_indices)
+      new_pair_list.emplace_back(index);
     new_pair_ids.emplace_back(bond_id);
     pair_count++;
-  } else if (particle_ids.size() == 3u) {
+  } else if (particle_indices.size() == 3u) {
     new_angle_list.reserve(new_angle_list.size() + 3u);
-    for (auto pid : particle_ids)
-      new_angle_list.emplace_back(id_to_index(pid));
+    for (auto index : particle_indices)
+      new_angle_list.emplace_back(index);
     new_angle_ids.emplace_back(bond_id);
     angle_count++;
-  } else if (particle_ids.size() == 4u) {
+  } else if (particle_indices.size() == 4u) {
     new_dihedral_list.reserve(new_dihedral_list.size() + 4u);
-    for (auto pid : particle_ids)
-      new_dihedral_list.emplace_back(id_to_index(pid));
+    for (auto index : particle_indices)
+      new_dihedral_list.emplace_back(index);
     new_dihedral_ids.emplace_back(bond_id);
     dihedral_count++;
   }

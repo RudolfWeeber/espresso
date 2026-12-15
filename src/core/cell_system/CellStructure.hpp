@@ -213,7 +213,6 @@ private:
   std::size_t m_verlet_max_counts_limit = 0;
   std::size_t m_verlet_max_counts_hint = 0; ///< longest row of the last list
   int m_max_id = 0;
-  std::unique_ptr<Kokkos::View<int *, memory_space>> m_id_to_index;
   std::unique_ptr<ForceType> m_local_force;
   /**
    * @brief Scatter view of @c m_local_force. Its replicas are all-zero
@@ -911,7 +910,15 @@ public:
    */
   void contribute_and_reset_force_replicas();
 
-  auto &get_id_to_index() { return *m_id_to_index; }
+  /**
+   * @brief Index in @ref get_unique_particles of the particle with id @p id,
+   * or -1 if there is no such particle on this rank. Valid after
+   * @ref set_index_map.
+   */
+  int get_unique_index(int const id) const {
+    auto const *p = get_local_particle(id);
+    return p ? p->unique_index() : -1;
+  }
   auto &get_local_force() { return *m_local_force; }
   auto get_scatter_force() { return *m_scatter_force; }
 #ifdef ESPRESSO_ROTATION
