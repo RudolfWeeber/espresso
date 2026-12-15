@@ -439,8 +439,9 @@ void ParticleStore::permute_rebuild(std::span<int const> const permutation,
 }
 
 // Canonical field list of the store. copy_row, permute_rebuild and the
-// MigrationPack wire format must cover the same fields; the
-// maximal-population round-trip unit test checks this.
+// MigrationPack wire format must cover the same fields, except that the
+// MigrationPack does not carry rattle_correction. The maximal-population unit
+// tests check the fields they list; a new field needs to be added there too.
 void ParticleStore::seed_default_row(int const row) {
   assert(row >= 0 and static_cast<std::size_t>(row) < number_of_particles());
 

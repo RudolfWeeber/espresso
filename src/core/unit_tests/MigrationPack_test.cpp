@@ -17,10 +17,10 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-// The maximally-populated round-trip enforces field completeness for the
-// migration pack and ParticleStore::copy_row. Every ifdef-guarded field gets a
-// distinct sentinel in fill_maximal() and is compared in check_row_equal(), so
-// a field missed by pack/unpack or copy_row fails a test.
+// The maximally-populated round-trip checks the migration pack and
+// ParticleStore::copy_row against the field list of fill_maximal() and
+// check_row_equal(). A listed field missed by pack/unpack or copy_row fails a
+// test.
 
 #define BOOST_TEST_MODULE MigrationPack test
 #define BOOST_TEST_DYN_LINK
@@ -28,6 +28,7 @@
 
 #include <config/config.hpp>
 
+#include "KokkosGlobalConfig.hpp"
 #include "ParticleStoreMaximalPopulation.hpp"
 
 #include "particle_store/MigrationPack.hpp"
@@ -35,21 +36,13 @@
 
 #include "Particle.hpp"
 
-#include <Kokkos_Core.hpp>
-
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
 #include <vector>
 
-// ParticleStore allocates Kokkos Views, which requires an initialized runtime.
-struct GlobalConfig {
-  GlobalConfig() { Kokkos::initialize(); }
-  ~GlobalConfig() { Kokkos::finalize(); }
-};
-
-BOOST_TEST_GLOBAL_CONFIGURATION(GlobalConfig);
+BOOST_TEST_GLOBAL_CONFIGURATION(KokkosGlobalConfig);
 
 // The maximal-population helpers (make_store, fill_maximal, check_row_equal)
 // are shared with the permute rebuild tests.
@@ -76,7 +69,8 @@ BOOST_AUTO_TEST_CASE(pack_unpack_roundtrip_maximal) {
   BOOST_CHECK_EQUAL(count, n);
 
   for (std::size_t r = 0u; r < n; ++r) {
-    check_row_equal(source, static_cast<int>(r), dest, static_cast<int>(r));
+    check_row_equal(source, static_cast<int>(r), dest, static_cast<int>(r),
+                    /*with_rattle_correction=*/false);
   }
 }
 
@@ -93,8 +87,8 @@ BOOST_AUTO_TEST_CASE(pack_unpack_roundtrip_offset_first_row) {
   auto dest = make_store(5u);
   auto const count = MigrationPack::unpack_rows(dest, 3, buffer);
   BOOST_CHECK_EQUAL(count, 2u);
-  check_row_equal(source, 0, dest, 3);
-  check_row_equal(source, 1, dest, 4);
+  check_row_equal(source, 0, dest, 3, /*with_rattle_correction=*/false);
+  check_row_equal(source, 1, dest, 4, /*with_rattle_correction=*/false);
 }
 
 // unpack rejects a buffer that does not fit into the destination rows.
@@ -171,7 +165,8 @@ BOOST_AUTO_TEST_CASE(pack_unpack_mixed_ragged_presence) {
   auto const count = MigrationPack::unpack_rows(dest, 0, buffer);
   BOOST_CHECK_EQUAL(count, n);
   for (std::size_t r = 0u; r < n; ++r) {
-    check_row_equal(source, static_cast<int>(r), dest, static_cast<int>(r));
+    check_row_equal(source, static_cast<int>(r), dest, static_cast<int>(r),
+                    /*with_rattle_correction=*/false);
   }
   // Spell out the bond-free row's emptiness explicitly.
   BOOST_CHECK_EQUAL(dest.bonds_sidecar_reference(1).size(), 0u);

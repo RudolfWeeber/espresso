@@ -21,6 +21,7 @@
 #define BOOST_TEST_DYN_LINK
 #include <boost/test/unit_test.hpp>
 
+#include "KokkosGlobalConfig.hpp"
 #include "ParticleStoreMaximalPopulation.hpp"
 
 #include "particle_store/ParticleStore.hpp"
@@ -32,8 +33,6 @@
 #include <utils/compact_vector.hpp>
 #include <utils/quaternion.hpp>
 
-#include <Kokkos_Core.hpp>
-
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -42,13 +41,7 @@
 #include <span>
 #include <vector>
 
-// ParticleStore allocates Kokkos Views, which requires an initialized runtime.
-struct GlobalConfig {
-  GlobalConfig() { Kokkos::initialize(); }
-  ~GlobalConfig() { Kokkos::finalize(); }
-};
-
-BOOST_TEST_GLOBAL_CONFIGURATION(GlobalConfig);
+BOOST_TEST_GLOBAL_CONFIGURATION(KokkosGlobalConfig);
 
 BOOST_AUTO_TEST_CASE(default_constructed_store_is_empty) {
   ParticleStore const store{};
@@ -81,35 +74,6 @@ BOOST_AUTO_TEST_CASE(ghost_rows_follow_locals) {
   store.seed_default_row(1);
   BOOST_CHECK_EQUAL(store.number_of_local_particles(), 1ul);
   BOOST_CHECK_EQUAL(store.number_of_ghost_particles(), 1ul);
-}
-
-// A migrating particle carries its force and torque via
-// ParticleStore::copy_row.
-BOOST_AUTO_TEST_CASE(rebuild_seeds_migrated_particle_force_from_carrier) {
-  // Source row with a known force.
-  ParticleStore source{};
-  source.allocate_rows(1u, 0u);
-  source.seed_default_row(0);
-  auto const f_ref = Utils::Vector3d{-1.5, 2.25, -3.75};
-  source.force_reference(0) = f_ref;
-#ifdef ESPRESSO_ROTATION
-  auto const t_ref = Utils::Vector3d{4.5, -5.5, 6.5};
-  source.torque_reference(0) = t_ref;
-#endif
-
-  // The receiving store copies the row.
-  ParticleStore target{};
-  target.allocate_rows(1u, 0u);
-  target.copy_row(source, 0, 0);
-  auto const f_new = target.force_value(0);
-  BOOST_CHECK_EQUAL(f_new[0], f_ref[0]);
-  BOOST_CHECK_EQUAL(f_new[1], f_ref[1]);
-  BOOST_CHECK_EQUAL(f_new[2], f_ref[2]);
-#ifdef ESPRESSO_ROTATION
-  auto const t_new = target.torque_value(0);
-  BOOST_CHECK_EQUAL(t_new[0], t_ref[0]);
-  BOOST_CHECK_EQUAL(t_new[2], t_ref[2]);
-#endif
 }
 
 // A new row defaults to Particle's member defaults: identity quaternion (not
@@ -145,76 +109,8 @@ BOOST_AUTO_TEST_CASE(new_row_state_defaults) {
 #endif
 }
 
-// seed_default_row seeds a new row's velocity column with zero.
-BOOST_AUTO_TEST_CASE(rebuild_seeds_velocity_from_carrier) {
-  Particle p{};
-
-  ParticleStore store{};
-  store.allocate_rows(1u, 0u);
-  store.seed_default_row(0);
-  p = store.make_view(0);
-
-  Utils::Vector3d const vel = store.velocity_value(p.store_row());
-  BOOST_CHECK_EQUAL(vel[0], 0.);
-  BOOST_CHECK_EQUAL(vel[1], 0.);
-  BOOST_CHECK_EQUAL(vel[2], 0.);
-#ifdef ESPRESSO_ROTATION
-  Utils::Vector3d const av = store.angular_velocity_value(p.store_row());
-  BOOST_CHECK_EQUAL(av[0], 0.);
-  BOOST_CHECK_EQUAL(av[1], 0.);
-  BOOST_CHECK_EQUAL(av[2], 0.);
-#endif
-}
-
-// A migrating row carries all state columns via ParticleStore::copy_row.
-BOOST_AUTO_TEST_CASE(rebuild_seeds_migrated_particle_state_from_carrier) {
-  ParticleStore source{};
-  source.allocate_rows(1u, 0u);
-  source.seed_default_row(0);
-  source.id(0) = 11;
-  source.position_reference(0) = Utils::Vector3d{1.5, -2.5, 3.5};
-  source.image_box_reference(0) = Utils::Vector3i{4, -5, 6};
-  source.position_at_last_verlet_update_reference(0) =
-      Utils::Vector3d{7.5, 8.5, 9.5};
-  source.lees_edwards_offset(0) = 12.75;
-  source.lees_edwards_flag(0) = static_cast<short>(2);
-#ifdef ESPRESSO_ROTATION
-  source.quaternion_reference(0) = Utils::Quaternion<double>{{0., 0., 1., 0.}};
-#endif
-#ifdef ESPRESSO_BOND_CONSTRAINT
-  source.position_last_time_step_reference(0) = Utils::Vector3d{-1., -2., -3.};
-#endif
-
-  ParticleStore target{};
-  target.allocate_rows(1u, 0u);
-  target.copy_row(source, 0, 0);
-
-  BOOST_CHECK_EQUAL(target.id(0), 11);
-  Utils::Vector3d const pos = target.position_value(0);
-  BOOST_CHECK_EQUAL(pos[0], 1.5);
-  BOOST_CHECK_EQUAL(pos[1], -2.5);
-  BOOST_CHECK_EQUAL(pos[2], 3.5);
-  Utils::Vector3i const img = target.image_box_value(0);
-  BOOST_CHECK_EQUAL(img[0], 4);
-  BOOST_CHECK_EQUAL(img[2], 6);
-  Utils::Vector3d const pold = target.position_at_last_verlet_update_value(0);
-  BOOST_CHECK_EQUAL(pold[1], 8.5);
-  BOOST_CHECK_EQUAL(target.lees_edwards_offset(0), 12.75);
-  BOOST_CHECK_EQUAL(target.lees_edwards_flag(0), static_cast<short>(2));
-#ifdef ESPRESSO_ROTATION
-  Utils::Quaternion<double> const quat = target.quaternion_value(0);
-  BOOST_CHECK_EQUAL(quat[2], 1.);
-  BOOST_CHECK_EQUAL(quat[0], 0.);
-#endif
-#ifdef ESPRESSO_BOND_CONSTRAINT
-  Utils::Vector3d const plast = target.position_last_time_step_value(0);
-  BOOST_CHECK_EQUAL(plast[0], -1.);
-  BOOST_CHECK_EQUAL(plast[2], -3.);
-#endif
-}
-
 // A fixed-capacity target store filled via copy_row keeps each row's own data.
-BOOST_AUTO_TEST_CASE(snapshot_store_attaches_batch_of_detached_particles) {
+BOOST_AUTO_TEST_CASE(copy_row_into_consecutive_rows) {
   constexpr std::size_t capacity = 4u;
 
   // Source store with `capacity` rows of known, per-row data.
@@ -252,36 +148,6 @@ BOOST_AUTO_TEST_CASE(snapshot_store_attaches_batch_of_detached_particles) {
     // Reading through a view over the row matches the column.
     BOOST_CHECK_EQUAL(store.make_view(row).pos()[0], double(i));
   }
-}
-
-// copy_row carries bond and exclusion sidecars.
-BOOST_AUTO_TEST_CASE(rebuild_seeds_ragged_sidecars_from_carrier) {
-  ParticleStore source{};
-  source.allocate_rows(1u, 0u);
-  source.seed_default_row(0);
-  {
-    std::array<int, 1> const partners{99};
-    source.bonds_sidecar_reference(0).insert(BondView{2, partners});
-  }
-#ifdef ESPRESSO_EXCLUSIONS
-  source.exclusions_sidecar_reference(0).push_back(55);
-#endif
-
-  ParticleStore store{};
-  store.allocate_rows(1u, 0u);
-  store.copy_row(source, 0, 0);
-
-  auto const &seeded_bonds = store.bonds_sidecar_reference(0);
-  BOOST_REQUIRE_EQUAL(seeded_bonds.size(), 1u);
-  auto const bond = *seeded_bonds.begin();
-  BOOST_CHECK_EQUAL(bond.bond_id(), 2);
-  BOOST_REQUIRE_EQUAL(bond.partner_ids().size(), 1u);
-  BOOST_CHECK_EQUAL(bond.partner_ids()[0], 99);
-#ifdef ESPRESSO_EXCLUSIONS
-  auto const &seeded_excl = store.exclusions_sidecar_reference(0);
-  BOOST_REQUIRE_EQUAL(seeded_excl.size(), 1u);
-  BOOST_CHECK_EQUAL(seeded_excl[0], 55);
-#endif
 }
 
 // New rows get the default parameter values.
@@ -327,34 +193,6 @@ BOOST_AUTO_TEST_CASE(new_row_parameter_defaults) {
 #else
   BOOST_CHECK_EQUAL(store.gamma_value(p.store_row()), -1.);
 #endif
-#endif
-}
-
-// copy_row carries parameter columns and POD sidecars.
-BOOST_AUTO_TEST_CASE(rebuild_seeds_parameters_from_carrier) {
-  ParticleStore source{};
-  source.allocate_rows(1u, 0u);
-  source.seed_default_row(0);
-  source.id(0) = 42;
-  source.type(0) = 5;
-#ifdef ESPRESSO_MASS
-  source.mass(0) = 3.5;
-#endif
-#ifdef ESPRESSO_ENGINE
-  source.swimming(0).f_swim = 9.5;
-#endif
-
-  ParticleStore store{};
-  store.allocate_rows(1u, 0u);
-  store.copy_row(source, 0, 0);
-
-  BOOST_CHECK_EQUAL(store.id(0), 42);
-  BOOST_CHECK_EQUAL(store.type(0), 5);
-#ifdef ESPRESSO_MASS
-  BOOST_CHECK_EQUAL(store.mass(0), 3.5);
-#endif
-#ifdef ESPRESSO_ENGINE
-  BOOST_CHECK_EQUAL(store.swimming(0).f_swim, 9.5);
 #endif
 }
 

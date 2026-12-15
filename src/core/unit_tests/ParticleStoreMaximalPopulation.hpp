@@ -20,9 +20,11 @@
 #pragma once
 
 // Maximal-population store helpers for the field-completeness tests.
-// fill_maximal() writes every ifdef-guarded store field to a distinct sentinel
-// derived from a seed; check_row_equal() compares two rows field for field,
-// including ragged contents. A field missed by a row-moving path fails a test.
+// fill_maximal() writes the store fields to distinct sentinels derived from a
+// seed; check_row_equal() compares two rows field for field, including ragged
+// contents. A row-moving path that misses one of the fields listed here fails
+// a test. Both functions spell out the field list, so a new store field is
+// covered only once it is added to both.
 
 #include <config/config.hpp>
 
@@ -162,6 +164,9 @@ inline void fill_maximal(ParticleStore &store, int const row, double const seed,
 #ifdef ESPRESSO_ROTATION
   store.torque_reference(row) = v(40., 41., 42.);
 #endif
+#ifdef ESPRESSO_BOND_CONSTRAINT
+  store.rattle_correction_reference(row) = v(43., 44., 45.);
+#endif
 
   // Ragged legs.
   auto &bonds = store.bonds_sidecar_reference(row);
@@ -198,8 +203,11 @@ inline std::vector<std::vector<int>> flatten_bonds(BondList const &bonds) {
 }
 
 // Field-for-field equality of two store rows, including ragged contents.
+// The migration pack does not carry `rattle_correction`; its round-trip tests
+// pass `with_rattle_correction = false`.
 inline void check_row_equal(ParticleStore const &a, int const ra,
-                            ParticleStore const &b, int const rb) {
+                            ParticleStore const &b, int const rb,
+                            bool const with_rattle_correction = true) {
   BOOST_CHECK(a.position_value(ra) == b.position_value(rb));
   BOOST_CHECK(a.image_box_value(ra) == b.image_box_value(rb));
 #ifdef ESPRESSO_ROTATION
@@ -292,6 +300,13 @@ inline void check_row_equal(ParticleStore const &a, int const ra,
   BOOST_CHECK(a.force_value(ra) == b.force_value(rb));
 #ifdef ESPRESSO_ROTATION
   BOOST_CHECK(a.torque_value(ra) == b.torque_value(rb));
+#endif
+#ifdef ESPRESSO_BOND_CONSTRAINT
+  if (with_rattle_correction) {
+    BOOST_CHECK(a.rattle_correction_value(ra) == b.rattle_correction_value(rb));
+  }
+#else
+  static_cast<void>(with_rattle_correction);
 #endif
 
   BOOST_CHECK(flatten_bonds(a.bonds_sidecar_reference(ra)) ==
