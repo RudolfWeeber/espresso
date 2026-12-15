@@ -172,6 +172,13 @@ public:
   using memory_space = Kokkos::HostSpace;
   using execution_space = Kokkos::DefaultHostExecutionSpace;
   struct AoSoA_pack;
+  /** Optional AoSoA fields, see @ref required_aosoa_fields. */
+  struct AoSoAFields {
+    bool charge = false;
+    bool director = false;
+    bool dipm = false;
+    bool mass = false;
+  };
   using ForceType =
       Kokkos::View<double *[3], Kokkos::LayoutRight, memory_space>;
   using VirialType = Kokkos::View<double[3], Kokkos::LayoutRight, memory_space>;
@@ -902,6 +909,18 @@ public:
 
   void set_kokkos_handle(std::shared_ptr<KokkosHandle> handle);
   void rebuild_local_properties(double pair_cutoff);
+  /**
+   * @brief Optional AoSoA fields that a kernel can read with the current
+   * interactions and solvers.
+   * - charge: Coulomb solver (pair kernels, P3M, ELC, ICC), pair bonds
+   *   (all bond kernels read the charge product)
+   * - mass: bonds (thermalized bond)
+   * - dipm: dipolar solver
+   * - director: dipolar solver, Gay-Berne
+   */
+  AoSoAFields required_aosoa_fields() const;
+  /** Whether no AoSoA exists yet or it has all @ref required_aosoa_fields. */
+  bool aosoa_has_required_fields() const;
   void reset_local_properties();
   /** @brief Zero the local force view. Its scatter replicas are zero. */
   void reset_local_force_buffers();
@@ -1013,6 +1032,11 @@ public:
    * @return True if a rebuild is needed.
    */
   [[nodiscard]] auto prepare_verlet_list_cabana(double cutoff) {
+    // a kernel may need a field that is not allocated yet, e.g. after an
+    // electrostatics solver was added: allocate and commit it
+    if (not aosoa_has_required_fields()) {
+      m_rebuild_verlet_list_cabana = true;
+    }
     auto const rebuild = is_verlet_list_cabana_rebuild_needed();
     if (rebuild) {
       // If we have to rebuild, we need to count the particles
