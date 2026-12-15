@@ -32,8 +32,8 @@
 #include "LocalBox.hpp"
 #include "Particle.hpp"
 #include "aosoa_pack.hpp"
-#include "cell_system/CellStructureType.hpp"
 #include "bonded_interactions/bonded_interaction_data.hpp"
+#include "cell_system/CellStructureType.hpp"
 #include "communication.hpp"
 #include "electrostatics/coulomb.hpp"
 #include "magnetostatics/dipoles.hpp"
@@ -153,18 +153,21 @@ CellStructure::AoSoAFields CellStructure::required_aosoa_fields() const {
   AoSoAFields fields{};
   [[maybe_unused]] auto const any_bonds = not system.bonded_ias->empty();
 #ifdef ESPRESSO_ELECTROSTATICS
-  fields.charge = any_bonds or system.coulomb.impl->solver.has_value();
+  fields.charge = any_bonds or (system.coulomb.impl and
+                                system.coulomb.impl->solver.has_value());
 #endif
 #ifdef ESPRESSO_MASS
   fields.mass = any_bonds;
 #endif
 #ifdef ESPRESSO_DIPOLES
-  fields.dipm = system.dipoles.impl->solver.has_value();
+  fields.dipm =
+      system.dipoles.impl and system.dipoles.impl->solver.has_value();
   fields.director = fields.dipm;
 #endif
 #ifdef ESPRESSO_GAY_BERNE
-  fields.director = fields.director or system.nonbonded_ias->pair_potential_active(
-                                           PairPotential::GayBerne);
+  fields.director =
+      fields.director or
+      system.nonbonded_ias->pair_potential_active(PairPotential::GayBerne);
 #endif
   return fields;
 }
