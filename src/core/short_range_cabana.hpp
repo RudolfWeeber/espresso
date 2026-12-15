@@ -612,7 +612,9 @@ void cabana_short_range(auto const &pair_bonds_kernel,
     if (integ_switch != INTEG_METHOD_STEEPEST_DESCENT and
         cell_structure.use_verlet_list) {
       auto const &verlet_list = cell_structure.get_verlet_list_cabana();
-      auto const n_particles = cell_structure.get_unique_particles().size();
+      // the rows of the local particles; the ghosts have none
+      auto const n_particles = verlet_list.counts.extent(0);
+      assert(n_particles == cell_structure.get_num_unique_local_particles());
       if (verlet_pair_loop) {
         verlet_pair_loop(verlet_list, n_particles);
       } else if (Kokkos::num_threads() == 1) {
