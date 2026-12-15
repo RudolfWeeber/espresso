@@ -32,6 +32,7 @@
 
 #include "icc.hpp"
 
+#include "BoxGeometry.hpp"
 #include "Particle.hpp"
 #include "PropagationMode.hpp"
 #include "actor/visitors.hpp"
@@ -42,6 +43,7 @@
 #include "electrostatics/coulomb_inline.hpp"
 #include "electrostatics/p3m.hpp"
 #include "errorhandling.hpp"
+#include "forces_cabana.hpp"
 #include "integrators/Propagation.hpp"
 #include "short_range_cabana.hpp"
 #include "system/System.hpp"
@@ -57,9 +59,98 @@
 #include <cstddef>
 #include <limits>
 #include <numbers>
+#include <optional>
+#include <span>
 #include <stdexcept>
 #include <variant>
 #include <vector>
+
+/**
+ * @brief Real-space Coulomb pair forces for the ICC iteration.
+ *
+ * Evaluates only the charge-charge force and scatters it into the local
+ * force view (indices into @ref CellStructure::get_unique_particles, ghosts
+ * included), like the pair kernels of @ref System::System::calculate_forces.
+ * Pairs beyond the Coulomb cutoff are skipped before the force kernel is
+ * called. The ELC pair corrections are omitted: they only act with a
+ * dielectric contrast, which @ref ICCStar::sanity_check rejects.
+ */
+struct ICCPairForceKernel {
+  CellStructure::AoSoA_pack const &aosoa;
+  CellStructure::ScatterForce local_force;
+  BoxGeometry const &box_geo;
+  double coulomb_cut_sq;
+  Coulomb::ShortRangeForceKernel::kernel_type const *coulomb_kernel;
+#ifdef ESPRESSO_P3M
+  CoulombP3M const *p3m;
+#endif
+
+  /** @brief Force on @p i from @p j, or nullopt beyond the cutoff. */
+  std::optional<Utils::Vector3d> force(double x_i, double y_i, double z_i,
+                                       double q_i, std::size_t j) const {
+    auto const q_j = aosoa.charge(j);
+    if (q_j == 0.)
+      return std::nullopt;
+    auto const d =
+        box_geo.get_mi_vector(x_i, y_i, z_i, aosoa.position(j, 0),
+                              aosoa.position(j, 1), aosoa.position(j, 2));
+    auto const dist_sq = d.norm2();
+    if (dist_sq > coulomb_cut_sq)
+      return std::nullopt;
+    return coulomb_pair_force(q_i * q_j, d, std::sqrt(dist_sq), coulomb_kernel
+#ifdef ESPRESSO_P3M
+                              ,
+                              p3m
+#endif
+    );
+  }
+
+  /** @brief One pair (link-cell loop). */
+  void operator()(std::size_t const i, std::size_t const j) const {
+    auto const q_i = aosoa.charge(i);
+    if (q_i == 0.)
+      return;
+    if (auto const f = force(aosoa.position(i, 0), aosoa.position(i, 1),
+                             aosoa.position(i, 2), q_i, j)) {
+      auto access_force = local_force.access();
+      access_force(i, 0) += (*f)[0];
+      access_force(i, 1) += (*f)[1];
+      access_force(i, 2) += (*f)[2];
+      access_force(j, 0) -= (*f)[0];
+      access_force(j, 1) -= (*f)[1];
+      access_force(j, 2) -= (*f)[2];
+    }
+  }
+
+  /** @brief All half-list neighbors of @p i (Verlet list loop). The i-side
+   *  force is accumulated in a register and scattered once.
+   */
+  void operator()(
+      std::size_t const i, int const n_neighbors,
+      Kokkos::View<int **, Kokkos::LayoutRight, Kokkos::HostSpace> const
+          &neighbors) const {
+    auto const q_i = aosoa.charge(i);
+    if (n_neighbors == 0 or q_i == 0.)
+      return;
+    auto const x_i = aosoa.position(i, 0);
+    auto const y_i = aosoa.position(i, 1);
+    auto const z_i = aosoa.position(i, 2);
+    auto access_force = local_force.access();
+    Utils::Vector3d f_i{};
+    for (int n = 0; n < n_neighbors; ++n) {
+      auto const j = static_cast<std::size_t>(neighbors(i, n));
+      if (auto const f = force(x_i, y_i, z_i, q_i, j)) {
+        f_i += *f;
+        access_force(j, 0) -= (*f)[0];
+        access_force(j, 1) -= (*f)[1];
+        access_force(j, 2) -= (*f)[2];
+      }
+    }
+    access_force(i, 0) += f_i[0];
+    access_force(i, 1) += f_i[1];
+    access_force(i, 2) += f_i[2];
+  }
+};
 
 /** Calculate the electrostatic forces between source charges (= real charges)
  *  and wall charges. For each electrostatic method, the proper functions
@@ -67,35 +158,79 @@
  *  directly, short-range parts need helper functions according to the particle
  *  data organisation. This is a modified version of
  *  @ref System::System::calculate_forces.
+ *
+ *  The short-range part runs in parallel over the Cabana Verlet list if it is
+ *  filled, over the link cells otherwise (the same choice as the pair loop of
+ *  @ref cabana_short_range), and scatters into the local force view, which
+ *  the caller reduces into the particles.
  */
 static void force_calc_icc(
-    CellStructure &cell_structure,
-    Coulomb::ShortRangeForceKernel::result_type const &coulomb_kernel,
-    Coulomb::ShortRangeForceCorrectionsKernel::result_type const &elc_kernel) {
+    System::System const &system, CellStructure &cell_structure,
+    Coulomb::ShortRangeForceKernel::result_type const &coulomb_kernel) {
   // reset forces
   auto const reset_kernel = [](Particle &p) { p.force_and_torque() = {}; };
   cell_structure.for_each_local_particle(reset_kernel);
   cell_structure.for_each_ghost_particle(reset_kernel);
   cell_structure.reset_local_force_buffers();
 
-  // calc ICC forces
-  cell_structure.non_bonded_loop(
-      [coulomb_kernel_ptr = get_ptr(coulomb_kernel),
-       elc_kernel_ptr = get_ptr(elc_kernel)](Particle &p1, Particle &p2,
-                                             Distance const &d) {
-        auto const q1q2 = p1.q() * p2.q();
-        if (q1q2 != 0.) {
-          auto force = (*coulomb_kernel_ptr)(q1q2, d.vec21, std::sqrt(d.dist2));
-          p1.force() += force;
-          p2.force() -= force;
+  if (not coulomb_kernel)
+    return;
+
+  auto const coulomb_cut = system.coulomb.cutoff();
+  ICCPairForceKernel const kernel{cell_structure.get_aosoa(),
+                                  cell_structure.get_scatter_force(),
+                                  *system.box_geo, coulomb_cut * coulomb_cut,
+                                  get_ptr(coulomb_kernel)
 #ifdef ESPRESSO_P3M
-          if (elc_kernel_ptr) {
-            (*elc_kernel_ptr)(p1.pos(), p2.pos(), p1.force_and_torque().f,
-                              p2.force_and_torque().f, q1q2);
-          }
-#endif // ESPRESSO_P3M
-        }
+                                      ,
+                                  get_toplevel_p3m_solver(system.coulomb)
+#endif
+  };
+  using execution_space = Kokkos::DefaultHostExecutionSpace;
+
+  // Same choice as cabana_short_range: update_cabana_state fills the Verlet
+  // list under exactly this condition; use_verlet_list is cleared when the
+  // list cannot be allocated.
+  if (system.propagation->integ_switch != INTEG_METHOD_STEEPEST_DESCENT and
+      cell_structure.use_verlet_list) {
+    auto const &verlet_list = cell_structure.get_verlet_list_cabana();
+    auto const &counts = verlet_list.counts;
+    auto const &neighbors = verlet_list.neighbors;
+    Kokkos::parallel_for(
+        "icc_coulomb_verlet",
+        // one row per local particle
+        Kokkos::RangePolicy<execution_space>(std::size_t{0}, counts.extent(0)),
+        [&kernel, &counts, &neighbors](std::size_t const i) {
+          kernel(i, counts(i), neighbors);
+        });
+    Kokkos::fence();
+    return;
+  }
+
+  // Link-cell fallback (Verlet list off or steepest descent).
+  // The candidate filter matches the Coulomb branch of VerletCriterion
+  // without the skin.
+  struct CoulombCriterion {
+    double cut_sq;
+    /** @brief Bound used by the pair search to discard candidates. */
+    double eff_max_cut2() const { return cut_sq; }
+    bool operator()(Particle const &p1, Particle const &p2,
+                    double const dist2) const {
+      return dist2 <= cut_sq and p1.q() != 0. and p2.q() != 0.;
+    }
+  };
+  CoulombCriterion const criterion{coulomb_cut * coulomb_cut};
+  auto const pair_operator = [&kernel](int const i, int const j) {
+    kernel(static_cast<std::size_t>(i), static_cast<std::size_t>(j));
+  };
+  cell_structure.cell_list_loop(
+      [&](std::span<Cell *const> cells, BoxGeometry const &box) {
+        link_cell_kokkos(cells, box, criterion,
+                         cell_structure.get_id_to_index(),
+                         cell_structure.get_max_unique_particle_id(),
+                         pair_operator, pair_operator);
       });
+  Kokkos::fence();
 }
 
 void ICCStar::iteration() {
@@ -113,7 +248,6 @@ void ICCStar::iteration() {
       [](auto const &ptr) { return ptr->prefactor; }, *coulomb.impl->solver);
   auto const pref = 1. / (prefactor * 2. * std::numbers::pi);
   auto const kernel = coulomb.pair_force_kernel();
-  auto const elc_kernel = coulomb.pair_force_elc_kernel();
   icc_cfg.citeration = 0;
 
   using execution_space = Kokkos::DefaultHostExecutionSpace;
@@ -128,10 +262,11 @@ void ICCStar::iteration() {
     auto charge_density_max = 0.;
 
     // calculate electrostatic forces (SR+LR) excluding self-interactions
-    force_calc_icc(cell_structure, kernel, elc_kernel);
+    force_calc_icc(system, cell_structure, kernel);
     system.coulomb.calc_long_range_force();
-    cell_structure.ghosts_reduce_forces();
-    // force reduction
+    // Reduce the scattered forces into the particles before the ghost force
+    // reduction: the short-range kernel scatters onto ghosts too, and those
+    // contributions only reach their owners via ghosts_reduce_forces.
     cell_structure.contribute_and_reset_force_replicas();
     kokkos_parallel_range_for<execution_space>(
         "reduction", std::size_t{0}, unique_particles.size(),
@@ -142,6 +277,7 @@ void ICCStar::iteration() {
           force[2] += local_force(i, 2);
         });
     Kokkos::fence();
+    cell_structure.ghosts_reduce_forces();
 
     auto max_rel_diff = 0.;
 
