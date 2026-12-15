@@ -399,6 +399,13 @@ struct ParticleLocal {
   /** is particle a ghost particle. */
   bool ghost = false;
   short int lees_edwards_flag = 0;
+  /**
+   * Index in @ref CellStructure::get_unique_particles of this particle, or of
+   * the unique copy for ghost images. Set by @ref CellStructure::set_index_map,
+   * -1 if the particle has no index. Not communicated: it is only valid on the
+   * rank that set it. Fits the padding after @ref lees_edwards_flag.
+   */
+  int unique_index = -1;
   /** position from the last Verlet list update. */
   Utils::Vector3d p_old = {0., 0., 0.};
   /** Accumulated applied Lees-Edwards offset. */
@@ -485,6 +492,8 @@ public:
   constexpr bool is_ghost() const { return l.ghost; }
   constexpr void set_ghost(bool const ghost_flag) { l.ghost = ghost_flag; }
   constexpr auto &pos_at_last_verlet_update() { return l.p_old; }
+  constexpr auto unique_index() const { return l.unique_index; }
+  constexpr void set_unique_index(int const index) { l.unique_index = index; }
   constexpr auto const &pos_at_last_verlet_update() const { return l.p_old; }
   constexpr auto const &image_box() const { return r.i; }
   constexpr auto &image_box() { return r.i; }
