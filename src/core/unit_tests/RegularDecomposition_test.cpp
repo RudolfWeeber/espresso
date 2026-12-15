@@ -244,11 +244,20 @@ BOOST_AUTO_TEST_CASE(resort_moves_match_serial_order) {
     }
     return Utils::get_linear_index(cpos, dd.ghost_cell_grid);
   };
+  // Every moved particle, local target or not, takes the next staging row.
   std::map<Cell const *, std::vector<int>> expected_staged_ids;
+  std::map<int, int> expected_staging_row;
+  std::map<int, int> live_row_of_id;
   for (auto cell : dd.local_cells()) {
     auto const cell_index = static_cast<int>(cell - dd.cells.data());
     for (int const row : cell->rows()) {
       auto const target = reference_cell_index(store.position_value(row));
+      if (target != cell_index) {
+        auto const id = store.id(row);
+        auto const staging_row = static_cast<int>(expected_staging_row.size());
+        expected_staging_row[id] = staging_row;
+        live_row_of_id[id] = row;
+      }
       if (target >= 0 and target != cell_index) {
         expected_staged_ids[&dd.cells.at(static_cast<std::size_t>(target))]
             .push_back(store.id(row));
@@ -257,6 +266,8 @@ BOOST_AUTO_TEST_CASE(resort_moves_match_serial_order) {
   }
 
   BOOST_REQUIRE_GT(expected_staged_ids.size(), 1u);
+  // More movers than threads, spread over many cells.
+  BOOST_REQUIRE_GT(expected_staging_row.size(), 200u);
 
   ParticleStore staging_store{};
   staging_store.allocate_rows(4u * n_part, 0u);
@@ -276,6 +287,18 @@ BOOST_AUTO_TEST_CASE(resort_moves_match_serial_order) {
 
   dd.resort(false, staging);
 
+  // Each moved row is pending-removed and copied, with its folded position,
+  // into the staging row of its place in the serial order.
+  for (auto const &[id, live_row] : live_row_of_id) {
+    BOOST_CHECK(store.is_pending_removal(live_row));
+    auto const staging_row = expected_staging_row.at(id);
+    BOOST_REQUIRE_EQUAL(staging_store.id(staging_row), id);
+    BOOST_CHECK(staging_store.position_value(staging_row) ==
+                store.position_value(live_row));
+    BOOST_CHECK(staging_store.image_box_value(staging_row) ==
+                store.image_box_value(live_row));
+  }
+
   // Staged particles of this rank, in staging order; particles received from
   // other ranks are staged after them.
   for (auto cell : dd.local_cells()) {
@@ -285,6 +308,7 @@ BOOST_AUTO_TEST_CASE(resort_moves_match_serial_order) {
       auto const id = staging_store.id(staged.source_row);
       if (id >= id_offset and id < id_offset + n_part) {
         staged_ids.push_back(id);
+        BOOST_CHECK_EQUAL(staged.source_row, expected_staging_row.at(id));
       }
     }
     auto const &expected = expected_staged_ids[cell];

@@ -55,6 +55,7 @@
 #include <initializer_list>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <numeric>
 #include <set>
@@ -228,15 +229,21 @@ void RegularDecomposition::resort(bool global,
                       [](std::size_t n, Cell const *c) {
                         return std::max(n, c->offset() + c->count());
                       });
+  auto const cell_range =
+      Kokkos::RangePolicy<Kokkos::DefaultHostExecutionSpace>(std::size_t{0},
+                                                             n_cells);
 
-  // Target of each local row: index of the target cell in `cells`, or one of
-  // the two values below.
+  // Target of each row in a local cell range: index of the target cell in
+  // `cells`, or one of the two values below. Phase A writes every entry.
   constexpr int stays = -2;
   constexpr int not_local = -1;
-  std::vector<int> target(n_rows, stays);
+  auto const target = std::make_unique_for_overwrite<int[]>(n_rows);
+  // Number of moved rows per local cell.
+  std::vector<std::size_t> n_moved(n_cells);
 
   // Phase A (parallel over cells): fold the positions and find the target
-  // cells. Writes only the cell's own rows and their target entries.
+  // cells. Writes only the cell's own rows, their target entries and the
+  // cell's mover count.
   // fold_and_reset() throws on image-box overflow; exceptions must not
   // escape the parallel region, so the error of the first cell is rethrown
   // afterwards.
@@ -244,23 +251,23 @@ void RegularDecomposition::resort(bool global,
   std::exception_ptr fold_error;
   auto fold_error_cell = n_cells;
   Kokkos::parallel_for(
-      "RegularDecomposition::resort::classify",
-      Kokkos::RangePolicy<Kokkos::DefaultHostExecutionSpace>(std::size_t{0},
-                                                             n_cells),
+      "RegularDecomposition::resort::classify", cell_range,
       [&](std::size_t const ci) {
         auto *const c = cells_span[ci];
         auto const own_index = static_cast<int>(c - cells.data());
         Particle view;
         auto const offset = c->offset();
         auto const count = c->count();
+        std::size_t moved = 0u;
         for (std::size_t index = 0u; index < count; ++index) {
-          auto const live_row = static_cast<int>(offset + index);
+          auto const live_row = offset + index;
+          target[live_row] = stays;
           // Never migrate a pending-removed row: the new owner would
           // re-insert the removed particle.
-          if (c->store().is_pending_removal(live_row)) {
+          if (c->store().is_pending_removal(static_cast<int>(live_row))) {
             continue;
           }
-          view.attach_to_store(c->store(), live_row);
+          view.attach_to_store(c->store(), static_cast<int>(live_row));
           try {
             fold_and_reset(view, m_box);
           } catch (...) {
@@ -273,29 +280,62 @@ void RegularDecomposition::resort(bool global,
           }
           auto const index_of_target = position_to_cell_index(view.pos());
           if (index_of_target != own_index) {
-            target[static_cast<std::size_t>(live_row)] =
+            target[live_row] =
                 (index_of_target < 0) ? not_local : index_of_target;
+            ++moved;
           }
         }
+        n_moved[ci] = moved;
       });
   Kokkos::DefaultHostExecutionSpace().fence();
   if (fold_error) {
     std::rethrow_exception(fold_error);
   }
 
-  // Phase B (serial, cells in order, rows in order): stage the moved rows.
-  // The staging order fixes the row order of the next store rebuild.
-  for (auto *const c : cells_span) {
-    // drop_row keeps the row in place: advance unconditionally.
-    auto const offset = c->offset();
-    auto const count = c->count();
-    for (std::size_t index = 0u; index < count; ++index) {
-      auto const live_row = static_cast<int>(offset + index);
-      auto const target_index = target[static_cast<std::size_t>(live_row)];
-      if (target_index == stays) {
-        continue;
-      }
-      auto const staging_row = staging.stage_row(live_row);
+  // The moved rows get consecutive staging rows in the serial order: cells
+  // in order, rows in order. This order fixes the row order of the next
+  // store rebuild.
+  std::vector<std::size_t> first_moved(n_cells);
+  std::exclusive_scan(n_moved.begin(), n_moved.end(), first_moved.begin(),
+                      std::size_t{0});
+  auto const n_moved_total =
+      (n_cells == 0u) ? std::size_t{0} : first_moved.back() + n_moved.back();
+  auto const first_staging_row =
+      staging.reserve_rows(static_cast<int>(n_moved_total));
+  // Cell-local index of each moved row, by staging order.
+  std::vector<std::size_t> moved_index(n_moved_total);
+
+  // Phase B (parallel over cells): copy the moved rows into their staging
+  // rows. Each staging row has a single writer.
+  Kokkos::parallel_for("RegularDecomposition::resort::stage", cell_range,
+                       [&](std::size_t const ci) {
+                         auto *const c = cells_span[ci];
+                         auto const offset = c->offset();
+                         auto const count = c->count();
+                         auto slot = first_moved[ci];
+                         for (std::size_t index = 0u; index < count; ++index) {
+                           if (target[offset + index] == stays) {
+                             continue;
+                           }
+                           moved_index[slot] = index;
+                           staging_store.copy_row(
+                               c->store(), static_cast<int>(offset + index),
+                               first_staging_row + static_cast<int>(slot));
+                           ++slot;
+                         }
+                       });
+  Kokkos::DefaultHostExecutionSpace().fence();
+
+  // Phase C (serial over the moved rows, in staging order): mark the moved
+  // rows pending-removed and append them to the staged lists of their target
+  // cells.
+  for (std::size_t ci = 0u; ci < n_cells; ++ci) {
+    auto *const c = cells_span[ci];
+    for (auto slot = first_moved[ci]; slot < first_moved[ci] + n_moved[ci];
+         ++slot) {
+      auto const index = moved_index[slot];
+      auto const target_index = target[c->offset() + index];
+      auto const staging_row = first_staging_row + static_cast<int>(slot);
       CellParticleStorage::drop_row(*c, index);
       if (target_index == not_local) {
         displaced_rows.push_back(staging_row);
