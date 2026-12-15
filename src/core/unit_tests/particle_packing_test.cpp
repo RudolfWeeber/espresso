@@ -24,6 +24,7 @@
 
 #include <config/config.hpp>
 
+#include "KokkosGlobalConfig.hpp"
 #include "ParticleStoreTestFixture.hpp"
 
 #include "BondList.hpp"
@@ -41,6 +42,8 @@
 #include <cstddef>
 #include <span>
 #include <vector>
+
+BOOST_TEST_GLOBAL_CONFIGURATION(KokkosGlobalConfig);
 
 using namespace GhostComm;
 

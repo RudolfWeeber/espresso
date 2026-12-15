@@ -20,73 +20,44 @@
 // Tests for range-collapsed cell iteration: a Cell holds a contiguous
 // (offset, count) store-row range (CellRowSpan), and RowParticleRange yields
 // Particle views over it, skipping rows marked pending-removed. The tests are
-// standalone (no MPI, no decomposition): a ParticleStore is built by hand and
-// a Cell's range is set as ensure_particle_store_synchronized's write-back
-// does.
+// standalone (no MPI, no decomposition): GhostTest::CellFixture lays out the
+// cells as ensure_particle_store_synchronized does.
 
 #define BOOST_TEST_MODULE RowParticleRange test
 #define BOOST_TEST_DYN_LINK
 #include <boost/test/unit_test.hpp>
 
+#include "KokkosGlobalConfig.hpp"
 #include "cell_system/Cell.hpp"
 #include "cell_system/CellRows.hpp"
 #include "cell_system/RowParticleRange.hpp"
 
 #include "Particle.hpp"
+#include "ghost_cell_fixture.hpp"
 #include "particle_store/ParticleStore.hpp"
-
-#include <Kokkos_Core.hpp>
 
 #include <cstddef>
 #include <vector>
 
-// ParticleStore allocates Kokkos Views, which requires an initialized runtime.
-struct GlobalConfig {
-  GlobalConfig() { Kokkos::initialize(); }
-  ~GlobalConfig() { Kokkos::finalize(); }
-};
-
-BOOST_TEST_GLOBAL_CONFIGURATION(GlobalConfig);
+BOOST_TEST_GLOBAL_CONFIGURATION(KokkosGlobalConfig);
 
 namespace {
-// Build a store with `n` rows and set row r's id to `first_id + r`. The caller
-// keeps the seed particles alive.
-void build_store(ParticleStore &store, std::vector<Particle> &seeds,
-                 std::size_t n_local, std::size_t n_ghost, int first_id) {
-  auto const n = n_local + n_ghost;
-  seeds.clear();
-  seeds.resize(n);
-  store.mark_dirty();
-  store.allocate_rows(n_local, n_ghost);
-  int row = 0;
-  for (auto &p : seeds) {
-    store.seed_default_row(row);
-    p = store.make_view(row++);
-  }
-  for (int r = 0; r < static_cast<int>(n); ++r) {
+// Set row r's id to `first_id + r`.
+void set_ids(ParticleStore &store, int first_id) {
+  auto const n = static_cast<int>(store.number_of_particles());
+  for (int r = 0; r < n; ++r) {
     store.id(r) = first_id + r;
   }
-}
-
-// Wire a cell to the store and give it the store-row range [offset,
-// offset+count).
-void fill_cell(Cell &cell, ParticleStore &store, std::size_t offset,
-               std::size_t count) {
-  cell.set_store(store);
-  cell.set_range(offset, count);
 }
 } // namespace
 
 // The cell's committed range records the exact store rows in ascending order.
 BOOST_AUTO_TEST_CASE(cell_range_matches_store_order) {
-  ParticleStore store{};
-  std::vector<Particle> seeds;
   // 3 local rows [0,3) then 2 ghost rows [3,5), ids 100..104.
-  build_store(store, seeds, 3u, 2u, 100);
-
-  Cell local_cell, ghost_cell;
-  fill_cell(local_cell, store, 0u, 3u);
-  fill_cell(ghost_cell, store, 3u, 2u);
+  GhostTest::CellFixture cells{{3u, 2u}, 1u};
+  set_ids(cells.store(), 100);
+  auto const &local_cell = cells.cell(0u);
+  auto const &ghost_cell = cells.cell(1u);
 
   auto check = [](Cell const &cell, int base_id) {
     auto const bag = cell.particles();
@@ -112,12 +83,10 @@ BOOST_AUTO_TEST_CASE(cell_range_matches_store_order) {
 
 // The range yields the cell's particles by ascending row with the store's ids.
 BOOST_AUTO_TEST_CASE(row_range_multi) {
-  ParticleStore store{};
-  std::vector<Particle> seeds;
-  build_store(store, seeds, 4u, 0u, 200);
-
-  Cell cell;
-  fill_cell(cell, store, 0u, 4u);
+  GhostTest::CellFixture cells{{4u}, 1u};
+  auto &store = cells.store();
+  set_ids(store, 200);
+  auto const &cell = cells.cell(0u);
 
   std::vector<int> range_ids;
   RowParticleRange range{cell.rows(), store};
@@ -133,12 +102,10 @@ BOOST_AUTO_TEST_CASE(row_range_multi) {
 
 // A single-row cell yields exactly one particle.
 BOOST_AUTO_TEST_CASE(row_range_single) {
-  ParticleStore store{};
-  std::vector<Particle> seeds;
-  build_store(store, seeds, 2u, 0u, 400);
-
-  Cell cell;
-  fill_cell(cell, store, 1u, 1u); // just row 1 (id 401)
+  GhostTest::CellFixture cells{{1u, 1u}, 2u};
+  auto &store = cells.store();
+  set_ids(store, 400);
+  auto const &cell = cells.cell(1u); // just row 1 (id 401)
   RowParticleRange range{cell.rows(), store};
   BOOST_CHECK_EQUAL(range.size(), 1u);
   std::size_t count = 0u;
@@ -151,12 +118,9 @@ BOOST_AUTO_TEST_CASE(row_range_single) {
 
 // An empty range has begin() == end().
 BOOST_AUTO_TEST_CASE(row_range_empty) {
-  ParticleStore store{};
-  std::vector<Particle> seeds;
-  build_store(store, seeds, 1u, 0u, 0);
-
-  Cell cell; // range defaults to (0, 0)
-  cell.set_store(store);
+  GhostTest::CellFixture cells{{1u, 0u}, 2u};
+  auto &store = cells.store();
+  auto const &cell = cells.cell(1u);
   RowParticleRange range{cell.rows(), store};
   BOOST_CHECK_EQUAL(range.size(), 0u);
   BOOST_CHECK(range.begin() == range.end());
@@ -171,12 +135,10 @@ BOOST_AUTO_TEST_CASE(row_range_empty) {
 // A row marked pending-removed is invisible to iteration and to the live size
 // before any rebuild; survivors keep their store-row order.
 BOOST_AUTO_TEST_CASE(row_range_skips_pending_removed) {
-  ParticleStore store{};
-  std::vector<Particle> seeds;
-  build_store(store, seeds, 5u, 0u, 500); // ids 500..504
-
-  Cell cell;
-  fill_cell(cell, store, 0u, 5u);
+  GhostTest::CellFixture cells{{5u}, 1u};
+  auto &store = cells.store();
+  set_ids(store, 500); // ids 500..504
+  auto const &cell = cells.cell(0u);
   BOOST_REQUIRE_EQUAL(cell.rows().size(), 5u);
   BOOST_REQUIRE_EQUAL(cell.size(), 5u);
 
@@ -239,12 +201,10 @@ BOOST_AUTO_TEST_CASE(row_range_skips_pending_removed) {
 // incremented. The bond handlers rely on this.
 BOOST_AUTO_TEST_CASE(
     row_range_dereference_reference_stable_while_iterator_lives) {
-  ParticleStore store{};
-  std::vector<Particle> seeds;
-  build_store(store, seeds, 3u, 0u, 300);
-
-  Cell cell;
-  fill_cell(cell, store, 0u, 3u);
+  GhostTest::CellFixture cells{{3u}, 1u};
+  auto &store = cells.store();
+  set_ids(store, 300);
+  auto const &cell = cells.cell(0u);
 
   RowParticleRange range{cell.rows(), store};
   auto it = range.begin();

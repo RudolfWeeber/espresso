@@ -21,6 +21,7 @@
 #define BOOST_TEST_DYN_LINK
 #include <boost/test/unit_test.hpp>
 
+#include "KokkosGlobalConfig.hpp"
 #include "Particle.hpp"
 #include "ParticleStoreTestFixture.hpp"
 #include "config/config.hpp"
@@ -40,25 +41,25 @@
 #include <limits>
 #include <tuple>
 
+BOOST_TEST_GLOBAL_CONFIGURATION(KokkosGlobalConfig);
+
 // multiply by 100 because BOOST_CHECK_CLOSE takes a percentage tolerance,
 // and by 8 to account for error accumulation in thermostat functions
 auto constexpr tol = 8. * 100. * std::numeric_limits<double>::epsilon();
 
-Particle particle_factory() {
-  // Force/torque live in the ParticleStore. Attach every created particle to
-  // its own row of a persistent standalone store (large enough capacity) so
-  // several returned copies can be alive at once without their rows
-  // interfering.
-  static ParticleStoreTestFixture fixture{1024u};
-  Particle p{};
-  fixture.attach(p);
-  p.id() = 0;
-  p.force() = {1.0, 2.0, 3.0};
+/** Hands out particles with a fixed force and torque, one row each. */
+struct ParticleSource : ParticleStoreTestFixture {
+  ParticleSource() : ParticleStoreTestFixture{16u} {}
+  Particle particle_factory() {
+    auto p = make();
+    p.id() = 0;
+    p.force() = {1.0, 2.0, 3.0};
 #ifdef ESPRESSO_ROTATION
-  p.torque() = 4.0 * Utils::Vector3d(p.force());
+    p.torque() = 4.0 * Utils::Vector3d(p.force());
 #endif
-  return p;
-}
+    return p;
+  }
+};
 
 template <typename T, typename... Args> T thermostat_factory(Args... args) {
   T thermostat = T{};
@@ -75,7 +76,7 @@ template <typename T, typename... Args> T thermostat_factory(Args... args) {
   return thermostat;
 }
 
-BOOST_AUTO_TEST_CASE(test_brownian_dynamics) {
+BOOST_FIXTURE_TEST_CASE(test_brownian_dynamics, ParticleSource) {
   constexpr double time_step = 0.1;
   constexpr double kT = 3.0;
   auto const brownian = thermostat_factory<BrownianThermostat>(kT);
@@ -186,7 +187,7 @@ BOOST_AUTO_TEST_CASE(test_brownian_dynamics) {
 #endif // ESPRESSO_ROTATION
 }
 
-BOOST_AUTO_TEST_CASE(test_langevin_dynamics) {
+BOOST_FIXTURE_TEST_CASE(test_langevin_dynamics, ParticleSource) {
   constexpr double time_step = 0.1;
   constexpr double kT = 3.0;
   auto const langevin = thermostat_factory<LangevinThermostat>(kT, time_step);
@@ -225,7 +226,7 @@ BOOST_AUTO_TEST_CASE(test_langevin_dynamics) {
 #endif // ESPRESSO_ROTATION
 }
 
-BOOST_AUTO_TEST_CASE(test_noise_statistics) {
+BOOST_FIXTURE_TEST_CASE(test_noise_statistics, ParticleSource) {
   constexpr double time_step = 1.0;
   constexpr double kT = 2.0;
   constexpr std::size_t const sample_size = 10'000;
@@ -258,7 +259,7 @@ BOOST_AUTO_TEST_CASE(test_noise_statistics) {
   }
 }
 
-BOOST_AUTO_TEST_CASE(test_brownian_randomness) {
+BOOST_FIXTURE_TEST_CASE(test_brownian_randomness, ParticleSource) {
   constexpr double time_step = 1.0;
   constexpr double kT = 2.0;
   constexpr std::size_t const sample_size = 10'000;
@@ -291,7 +292,7 @@ BOOST_AUTO_TEST_CASE(test_brownian_randomness) {
   }
 }
 
-BOOST_AUTO_TEST_CASE(test_langevin_randomness) {
+BOOST_FIXTURE_TEST_CASE(test_langevin_randomness, ParticleSource) {
   constexpr double time_step = 1.0;
   constexpr double kT = 2.0;
   constexpr std::size_t const sample_size = 10'000;
@@ -322,7 +323,7 @@ BOOST_AUTO_TEST_CASE(test_langevin_randomness) {
 }
 
 #ifdef ESPRESSO_NPT
-BOOST_AUTO_TEST_CASE(test_npt_iso_randomness) {
+BOOST_FIXTURE_TEST_CASE(test_npt_iso_randomness, ParticleSource) {
   constexpr double time_step = 1.0;
   constexpr double kT = 2.0;
   constexpr std::size_t const sample_size = 10'000;

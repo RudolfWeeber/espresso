@@ -21,75 +21,49 @@
 #define BOOST_TEST_DYN_LINK
 #include <boost/test/unit_test.hpp>
 
+#include "KokkosGlobalConfig.hpp"
 #include "algorithm/link_cell.hpp"
 
 #include "Particle.hpp"
 #include "cell_system/Cell.hpp"
+#include "ghost_cell_fixture.hpp"
 #include "particle_store/ParticleStore.hpp"
 
-#include <Kokkos_Core.hpp>
-
+#include <cstddef>
 #include <utility>
 #include <vector>
 
-// ParticleStore allocates Kokkos Views, which requires an initialized runtime.
-struct GlobalConfig {
-  GlobalConfig() { Kokkos::initialize(); }
-  ~GlobalConfig() { Kokkos::finalize(); }
-};
-
-BOOST_TEST_GLOBAL_CONFIGURATION(GlobalConfig);
+BOOST_TEST_GLOBAL_CONFIGURATION(KokkosGlobalConfig);
 
 BOOST_AUTO_TEST_CASE(link_cell) {
   auto const n_cells = 10u;
   auto const n_part_per_cell = 10u;
   auto const n_part = n_cells * n_part_per_cell;
 
-  std::vector<Cell> cells(n_cells);
-
-  // Cells hold store ROW indices and hand out views. Build a store with
-  // n_part local rows (ids 0..n_part-1 in cell-major order), wire each cell
-  // to it, and give each cell its consecutive row block.
-  ParticleStore store{};
-  {
-    std::vector<Particle> seeds(n_part);
-    store.mark_dirty();
-    store.allocate_rows(n_part, 0u);
-    int seed_row = 0;
-    for (auto &p : seeds) {
-      store.seed_default_row(seed_row);
-      p = store.make_view(seed_row++);
-    }
-    for (int r = 0; r < static_cast<int>(n_part); ++r) {
-      store.id(r) = r;
-    }
+  // Ids 0..n_part-1 in cell-major order, one block of rows per cell.
+  GhostTest::CellFixture fixture{
+      std::vector<std::size_t>(n_cells, n_part_per_cell), n_cells};
+  auto &store = fixture.store();
+  for (int r = 0; r < static_cast<int>(n_part); ++r) {
+    store.id(r) = r;
   }
 
-  int row = 0;
-  for (auto &c : cells) {
+  std::vector<Cell *> cell_ptrs;
+  for (std::size_t i = 0u; i < n_cells; ++i) {
+    cell_ptrs.push_back(fixture.ptr(i));
+  }
+  for (auto *c : cell_ptrs) {
     std::vector<Cell *> neighbors;
-
-    for (auto &n : cells) {
-      if (&c != &n)
-        neighbors.push_back(&n);
+    for (auto *n : cell_ptrs) {
+      if (c != n)
+        neighbors.push_back(n);
     }
-
-    c.m_neighbors = Neighbors<Cell *>(neighbors, {});
-
-    c.set_store(store);
-    // A cell's committed rows are a contiguous (offset, count) range.
-    // Each cell owns its consecutive block [row, row + n_part_per_cell).
-    c.set_range(static_cast<std::size_t>(row), n_part_per_cell);
-    row += static_cast<int>(n_part_per_cell);
+    c->m_neighbors = Neighbors<Cell *>(neighbors, {});
   }
 
   std::vector<std::pair<int, int>> lc_pairs;
   lc_pairs.reserve((n_part * (n_part - 1u)) / 2u);
 
-  std::vector<Cell *> cell_ptrs;
-  for (auto &c : cells) {
-    cell_ptrs.push_back(&c);
-  }
   auto const distance = [](Particle const &, Particle const &) { return 0; };
   auto kernel = [&lc_pairs](Particle const &p1, Particle const &p2, int) {
     if (p1.id() <= p2.id())

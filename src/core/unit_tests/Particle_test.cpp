@@ -23,6 +23,7 @@
 
 #include <config/config.hpp>
 
+#include "KokkosGlobalConfig.hpp"
 #include "Particle.hpp"
 #include "ParticleStoreTestFixture.hpp"
 #include "PropagationMode.hpp"
@@ -31,6 +32,8 @@
 
 #include <type_traits>
 #include <vector>
+
+BOOST_TEST_GLOBAL_CONFIGURATION(KokkosGlobalConfig);
 
 void check_particle_force(ParticleForce const &out, ParticleForce const &ref) {
   BOOST_TEST(out.f == ref.f, boost::test_tools::per_element());

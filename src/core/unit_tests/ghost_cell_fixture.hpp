@@ -30,16 +30,15 @@
 #include "cell_system/Cell.hpp"
 #include "particle_store/ParticleStore.hpp"
 
+#include <cassert>
 #include <cstddef>
 #include <numeric>
-#include <span>
 #include <vector>
 
 namespace GhostTest {
 
 class CellFixture {
   ParticleStore m_store;
-  std::vector<Particle> m_seeds;
   std::vector<Cell> m_cells;
 
 public:
@@ -57,13 +56,10 @@ public:
     auto const n_local_rows = rows_in(0u, n_local);
     auto const n_total_rows = rows_in(0u, counts.size());
 
-    m_seeds.resize(n_total_rows);
     m_store.mark_dirty();
     m_store.allocate_rows(n_local_rows, n_total_rows - n_local_rows);
-    int row = 0;
-    for (auto &p : m_seeds) {
-      m_store.seed_default_row(row);
-      p = m_store.make_view(row++);
+    for (std::size_t row = 0u; row < n_total_rows; ++row) {
+      m_store.seed_default_row(static_cast<int>(row));
     }
 
     // Cells are laid out back to back, as the permutation rebuild leaves them.
@@ -80,10 +76,14 @@ public:
   Cell const &cell(std::size_t i) const { return m_cells[i]; }
   Cell *ptr(std::size_t i) { return &m_cells[i]; }
 
-  /** @brief First particle view of cell @p i (the tests use one-row cells). */
-  Particle front(std::size_t i) {
-    return m_store.make_view(static_cast<int>(m_cells[i].offset()));
+  /** @brief View of the @p j-th particle of cell @p i. */
+  Particle particle(std::size_t i, std::size_t j) {
+    assert(j < m_cells[i].count());
+    return m_store.make_view(static_cast<int>(m_cells[i].offset() + j));
   }
+
+  /** @brief View of the first particle of cell @p i. */
+  Particle front(std::size_t i) { return particle(i, 0u); }
 
   ParticleStore &store() { return m_store; }
 };

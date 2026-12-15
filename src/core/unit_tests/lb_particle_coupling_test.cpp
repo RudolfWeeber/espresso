@@ -205,8 +205,6 @@ BOOST_FIXTURE_TEST_CASE(rng, CleanupActorLB) {
   BOOST_CHECK_EQUAL(thermostat.rng_seed(), 17u);
   BOOST_CHECK_EQUAL(thermostat.rng_counter(), 11ul);
   BOOST_CHECK(not thermostat.is_seed_required());
-  // The particle id lives in the ParticleStore; attach both hand-made
-  // particles to a standalone store. get_noise_term only reads id().
   ParticleStoreTestFixture fixture{};
   auto test_partcl_1 = fixture.make();
   test_partcl_1.id() = 1;
@@ -243,8 +241,7 @@ BOOST_DATA_TEST_CASE_F(CleanupActorLB, drag_force, bdata::make(kTs), kT) {
   auto &lb = espresso::system->lb;
   auto &thermostat = *espresso::system->thermostat->lb;
   ParticleStoreTestFixture fixture{};
-  Particle p{};
-  fixture.attach(p);
+  auto p = fixture.make();
   p.v() = {-2.5, 1.5, 2.};
   p.pos() = espresso::lb_fluid->get_lattice().get_local_domain().first;
   thermostat.gamma = 0.2;
@@ -273,8 +270,7 @@ BOOST_DATA_TEST_CASE_F(CleanupActorLB, swimmer_force, bdata::make(kTs), kT) {
   auto const first_lb_node =
       espresso::lb_fluid->get_lattice().get_local_domain().first;
   ParticleStoreTestFixture fixture{};
-  Particle p{};
-  fixture.attach(p);
+  auto p = fixture.make();
   p.swimming().swimming = true;
   p.swimming().f_swim = 2.;
   p.swimming().is_engine_force_on_fluid = true;
@@ -338,8 +334,7 @@ BOOST_DATA_TEST_CASE_F(CleanupActorLB, particle_coupling, bdata::make(kTs),
       espresso::lb_fluid->get_lattice().get_local_domain().first;
   thermostat.gamma = 0.2;
   ParticleStoreTestFixture fixture{};
-  Particle p{};
-  fixture.attach(p);
+  auto p = fixture.make();
   LB::ParticleCoupling coupling{thermostat, lb, box_geo, local_box,
                                 params.time_step};
   auto expected = coupling.get_noise_term(p);

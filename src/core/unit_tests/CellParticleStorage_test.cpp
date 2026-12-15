@@ -26,44 +26,25 @@
 #define BOOST_TEST_DYN_LINK
 #include <boost/test/unit_test.hpp>
 
+#include "KokkosGlobalConfig.hpp"
 #include "Particle.hpp"
+#include "ParticleStoreTestFixture.hpp"
 #include "cell_system/Cell.hpp"
 #include "cell_system/CellParticleStorage.hpp"
 #include "particle_store/ParticleStore.hpp"
 
-#include <Kokkos_Core.hpp>
-
 #include <cstddef>
 #include <vector>
 
-// ParticleStore allocates Kokkos Views, which requires an initialized runtime.
-struct GlobalConfig {
-  GlobalConfig() { Kokkos::initialize(); }
-  ~GlobalConfig() { Kokkos::finalize(); }
-};
-
-BOOST_TEST_GLOBAL_CONFIGURATION(GlobalConfig);
+BOOST_TEST_GLOBAL_CONFIGURATION(KokkosGlobalConfig);
 
 namespace {
-// A source store that outlives the commit, with one row per particle to stage.
-// Each row is seeded to the new-particle defaults and its id set.
-struct SourceStore {
-  ParticleStore store{};
-  int next_row = 0;
-
-  explicit SourceStore(std::size_t capacity) {
-    store.allocate_rows(capacity, 0u);
-    for (std::size_t i = 0u; i < capacity; ++i) {
-      store.seed_default_row(static_cast<int>(i));
-    }
-  }
-  // Seed the next source row with the given id and return it.
-  int make_source_row(int id) {
-    auto const row = next_row++;
-    store.id(row) = id;
-    return row;
-  }
-};
+// Seed the next source row with the given id and return its row.
+int make_source_row(ParticleStoreTestFixture &source, int id) {
+  auto p = source.make();
+  p.id() = id;
+  return p.store_row();
+}
 
 // Commit a cell's staged rows into store rows, as the staged loop of
 // CellStructure::ensure_particle_store_synchronized does for a single cell.
@@ -97,8 +78,8 @@ void commit(Cell &cell, ParticleStore &store) {
 } // namespace
 
 BOOST_AUTO_TEST_CASE(insert_staged_row_stages_a_row_reference) {
-  SourceStore src{1u};
-  auto const row = src.make_source_row(7);
+  ParticleStoreTestFixture src{1u};
+  auto const row = make_source_row(src, 7);
 
   ParticleStore store{};
   Cell cell;
@@ -115,16 +96,16 @@ BOOST_AUTO_TEST_CASE(insert_staged_row_stages_a_row_reference) {
 // drop_row marks the raw range position pending-removed; survivors keep their
 // store-row order and iteration skips the dropped row.
 BOOST_AUTO_TEST_CASE(drop_row_marks_pending_and_preserves_order) {
-  SourceStore src{3u};
+  ParticleStoreTestFixture src{3u};
   ParticleStore store{};
   Cell cell;
   cell.set_store(store);
   CellParticleStorage::insert_staged_row(cell, src.store,
-                                         src.make_source_row(1));
+                                         make_source_row(src, 1));
   CellParticleStorage::insert_staged_row(cell, src.store,
-                                         src.make_source_row(2));
+                                         make_source_row(src, 2));
   CellParticleStorage::insert_staged_row(cell, src.store,
-                                         src.make_source_row(3));
+                                         make_source_row(src, 3));
   commit(cell, store);
   BOOST_REQUIRE_EQUAL(cell.rows().size(), 3ul);
   // Committed rows 0,1,2 hold ids 1,2,3 respectively.
@@ -146,12 +127,12 @@ BOOST_AUTO_TEST_CASE(drop_row_marks_pending_and_preserves_order) {
 }
 
 BOOST_AUTO_TEST_CASE(drop_row_on_single_element_empties_range) {
-  SourceStore src{1u};
+  ParticleStoreTestFixture src{1u};
   ParticleStore store{};
   Cell cell;
   cell.set_store(store);
   CellParticleStorage::insert_staged_row(cell, src.store,
-                                         src.make_source_row(42));
+                                         make_source_row(src, 42));
   commit(cell, store);
   BOOST_REQUIRE_EQUAL(cell.rows().size(), 1ul);
 
@@ -161,15 +142,15 @@ BOOST_AUTO_TEST_CASE(drop_row_on_single_element_empties_range) {
 }
 
 BOOST_AUTO_TEST_CASE(clear_particles_empties_rows_and_staging) {
-  SourceStore src{2u};
+  ParticleStoreTestFixture src{2u};
   ParticleStore store{};
   Cell cell;
   cell.set_store(store);
   CellParticleStorage::insert_staged_row(cell, src.store,
-                                         src.make_source_row(1));
+                                         make_source_row(src, 1));
   commit(cell, store);
   CellParticleStorage::insert_staged_row(cell, src.store,
-                                         src.make_source_row(2)); // staged
+                                         make_source_row(src, 2)); // staged
   CellParticleStorage::clear_particles(cell);
   BOOST_CHECK(store.is_dirty());
   BOOST_CHECK_EQUAL(cell.rows().size(), 0ul);
@@ -177,12 +158,12 @@ BOOST_AUTO_TEST_CASE(clear_particles_empties_rows_and_staging) {
 }
 
 BOOST_AUTO_TEST_CASE(resize_ghost_storage_stages_ghosts) {
-  SourceStore src{1u};
+  ParticleStoreTestFixture src{1u};
   ParticleStore store{};
   Cell cell;
   cell.set_store(store);
   CellParticleStorage::insert_staged_row(cell, src.store,
-                                         src.make_source_row(1));
+                                         make_source_row(src, 1));
   // An empty rebuild leaves the store clean.
   store.mark_dirty();
   store.allocate_rows(0u, 0u);
@@ -200,16 +181,16 @@ BOOST_AUTO_TEST_CASE(resize_ghost_storage_stages_ghosts) {
 }
 
 BOOST_AUTO_TEST_CASE(resize_ghost_storage_shrinks) {
-  SourceStore src{3u};
+  ParticleStoreTestFixture src{3u};
   ParticleStore store{};
   Cell cell;
   cell.set_store(store);
   CellParticleStorage::insert_staged_row(cell, src.store,
-                                         src.make_source_row(1));
+                                         make_source_row(src, 1));
   CellParticleStorage::insert_staged_row(cell, src.store,
-                                         src.make_source_row(2));
+                                         make_source_row(src, 2));
   CellParticleStorage::insert_staged_row(cell, src.store,
-                                         src.make_source_row(3));
+                                         make_source_row(src, 3));
 
   CellParticleStorage::resize_ghost_storage(cell, 1ul);
   BOOST_REQUIRE_EQUAL(cell.staged().size(), 1ul);

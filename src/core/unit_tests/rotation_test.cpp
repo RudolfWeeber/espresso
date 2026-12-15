@@ -26,6 +26,7 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include "KokkosGlobalConfig.hpp"
 #include "Particle.hpp"
 #include "ParticleStoreTestFixture.hpp"
 #include "rotation.hpp"
@@ -38,6 +39,8 @@
 #include <numbers>
 #include <stdexcept>
 #include <tuple>
+
+BOOST_TEST_GLOBAL_CONFIGURATION(KokkosGlobalConfig);
 
 auto constexpr tol = 5. * 100. * std::numeric_limits<double>::epsilon();
 
@@ -72,13 +75,10 @@ BOOST_AUTO_TEST_CASE(convert_torque_to_body_frame_apply_fix_test) {
     // test particle torque conversion
     for (unsigned int i : {0u, 1u, 2u, 3u}) {
       ParticleStoreTestFixture fixture{};
-      auto p = Particle();
-      fixture.attach(p);
+      auto p = fixture.make();
       p.set_can_rotate_all_axes();
-      Utils::Vector3d t_ref;
-      auto [quat, t_ref_local] = Testing::setup_trivial_quat(i, t_in);
+      auto const [quat, t_ref] = Testing::setup_trivial_quat(i, t_in);
       p.quat() = quat;
-      t_ref = t_ref_local;
       p.torque() = t_in;
       convert_torque_to_body_frame_apply_fix(p);
       Utils::Vector3d const t_out = p.torque();
@@ -91,8 +91,7 @@ BOOST_AUTO_TEST_CASE(convert_torque_to_body_frame_apply_fix_test) {
     // torque is set to zero for axes without rotation
     for (unsigned int j : {0u, 1u, 2u}) {
       ParticleStoreTestFixture fixture{};
-      auto p = Particle();
-      fixture.attach(p);
+      auto p = fixture.make();
       p.set_can_rotate_all_axes();
       p.set_can_rotate_around(j, false);
       p.quat() = Utils::Quaternion<double>::identity();
@@ -107,8 +106,7 @@ BOOST_AUTO_TEST_CASE(convert_torque_to_body_frame_apply_fix_test) {
   {
     // torque is always zero for non-rotatable particles
     ParticleStoreTestFixture fixture{};
-    auto p = Particle();
-    fixture.attach(p);
+    auto p = fixture.make();
     p.set_cannot_rotate_all_axes();
     p.quat() = Utils::Quaternion<double>::identity();
     p.torque() = t_in;
@@ -121,8 +119,7 @@ BOOST_AUTO_TEST_CASE(convert_torque_to_body_frame_apply_fix_test) {
 
 BOOST_AUTO_TEST_CASE(rotate_particle_body_test) {
   ParticleStoreTestFixture fixture{};
-  auto p = Particle();
-  fixture.attach(p);
+  auto p = fixture.make();
   p.quat() = {1., 2., 3., 4.};
   {
     // fixed particles are unaffected, quaternion is identical to original
@@ -169,8 +166,7 @@ BOOST_AUTO_TEST_CASE(rotate_particle_body_test) {
 
 BOOST_AUTO_TEST_CASE(propagate_omega_quat_particle_test) {
   ParticleStoreTestFixture fixture{};
-  auto p = Particle();
-  fixture.attach(p);
+  auto p = fixture.make();
   p.set_can_rotate_all_axes();
   {
     // test edge case: null quaternion and no rotation
@@ -215,8 +211,7 @@ BOOST_AUTO_TEST_CASE(propagate_omega_quat_particle_masked_omega_test) {
   Utils::Quaternion<double> quat_ref{};
   {
     ParticleStoreTestFixture fixture{};
-    auto p = Particle();
-    fixture.attach(p);
+    auto p = fixture.make();
     p.set_cannot_rotate_all_axes();
     p.set_can_rotate_around(2, true);
     p.quat() = Utils::Quaternion<double>::identity();
@@ -228,8 +223,7 @@ BOOST_AUTO_TEST_CASE(propagate_omega_quat_particle_masked_omega_test) {
   // Same setup with non-zero omega on the blocked axes.
   {
     ParticleStoreTestFixture fixture{};
-    auto p = Particle();
-    fixture.attach(p);
+    auto p = fixture.make();
     p.set_cannot_rotate_all_axes();
     p.set_can_rotate_around(2, true);
     p.quat() = Utils::Quaternion<double>::identity();
@@ -288,8 +282,7 @@ BOOST_AUTO_TEST_CASE(convert_dip_to_quat_test) {
     return Utils::Vector4d{quat.data(), quat.data() + 4};
   };
   ParticleStoreTestFixture fixture{};
-  auto p = Particle();
-  fixture.attach(p);
+  auto p = fixture.make();
   p.quat() = {1., 2., 3., 4.};
   {
     auto const dipm = 0.8;
@@ -341,8 +334,7 @@ BOOST_AUTO_TEST_CASE(stoner_wohlfarth_no_field_test) {
   auto const quat_ref_down = convert_director_to_quaternion(-sat_mag * e_k);
   auto const dipm_ref = (sat_mag * e_k).norm();
   ParticleStoreTestFixture fixture{};
-  auto p = Particle();
-  fixture.attach(p);
+  auto p = fixture.make();
   p.magnetic_anisotropy_energy() = 1.;
   p.stoner_wohlfarth_tau0_inv() = 1.;
   p.stoner_wohlfarth_dt_incr() = 1.;

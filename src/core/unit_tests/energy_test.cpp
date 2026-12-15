@@ -21,6 +21,7 @@
 #define BOOST_TEST_DYN_LINK
 #include <boost/test/unit_test.hpp>
 
+#include "KokkosGlobalConfig.hpp"
 #include "Particle.hpp"
 #include "ParticleStoreTestFixture.hpp"
 #include "PropagationMode.hpp"
@@ -28,11 +29,11 @@
 
 #include <utils/Vector.hpp>
 
+BOOST_TEST_GLOBAL_CONFIGURATION(KokkosGlobalConfig);
+
 BOOST_AUTO_TEST_CASE(translational_kinetic_energy_) {
   // real particle
   {
-    // Kinematic fields live in the ParticleStore; attach the hand-made
-    // particle to a standalone store before setting/reading them.
     ParticleStoreTestFixture fx;
     auto p = fx.make();
 #ifdef ESPRESSO_MASS

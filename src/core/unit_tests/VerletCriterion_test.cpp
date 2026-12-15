@@ -21,6 +21,7 @@
 #define BOOST_TEST_DYN_LINK
 #include <boost/test/unit_test.hpp>
 
+#include "KokkosGlobalConfig.hpp"
 #include "Particle.hpp"
 #include "ParticleStoreTestFixture.hpp"
 #include "config/config.hpp"
@@ -28,6 +29,8 @@
 #include "system/System.hpp"
 
 #include <utils/math/sqr.hpp>
+
+BOOST_TEST_GLOBAL_CONFIGURATION(KokkosGlobalConfig);
 
 BOOST_AUTO_TEST_CASE(VerletCriterion_test) {
   auto constexpr skin = 0.4;
@@ -52,9 +55,6 @@ BOOST_AUTO_TEST_CASE(VerletCriterion_test) {
   VerletCriterion<GetZeroCutoff> criterion_long_range(
       system, skin, max_cut, coulomb_cut, dipolar_cut, collision_cut);
 
-  // id/charge/dipole moment live in the ParticleStore; attach both hand-made
-  // particles to a standalone store. The VerletCriterion only reads these
-  // fields by const ref, so a standalone fixture is sufficient.
   ParticleStoreTestFixture fixture{};
   auto p1 = fixture.make();
   auto p2 = fixture.make();

@@ -22,42 +22,34 @@
 #include "Particle.hpp"
 #include "particle_store/ParticleStore.hpp"
 
-#include <Kokkos_Core.hpp>
+#include <boost/test/unit_test.hpp>
 
 #include <cstddef>
-#include <cstdlib>
 
-/** Attach hand-made particles to a standalone store so force/torque accessors
- *  work in unit tests. Initializes Kokkos lazily (once) and registers
- *  finalize() at program exit. */
+/**
+ * @brief Standalone store that hands out particles for unit tests.
+ *
+ * A @ref Particle is a view of one store row: all its properties live in the
+ * store. @ref make seeds the next row to the new-particle defaults and returns
+ * a view of it. The test module must initialize Kokkos, e.g. with
+ * @ref KokkosGlobalConfig.
+ */
 struct ParticleStoreTestFixture {
   ParticleStore store{};
-  int next_row = 0;
+  std::size_t capacity;
+  std::size_t next_row = 0u;
 
-  explicit ParticleStoreTestFixture(std::size_t capacity = 8u) {
-    ensure_kokkos_initialized();
+  explicit ParticleStoreTestFixture(std::size_t capacity_ = 8u)
+      : capacity{capacity_} {
     store.allocate_rows(capacity, 0u);
   }
-  /** Attach a default-constructed view to the next store row, seeded to the
-   *  new-particle defaults. Set fields after this call. */
-  void attach(Particle &p) { p = make(); }
-  /** Reserve and default-seed the next store row and return a view bound to it.
-   */
+
+  /** Seed the next store row to the new-particle defaults and return a view
+   *  bound to it. */
   Particle make() {
-    auto const row = next_row++;
+    BOOST_REQUIRE_LT(next_row, capacity);
+    auto const row = static_cast<int>(next_row++);
     store.seed_default_row(row);
     return store.make_view(row);
-  }
-
-private:
-  static void ensure_kokkos_initialized() {
-    if (not Kokkos::is_initialized() and not Kokkos::is_finalized()) {
-      Kokkos::initialize();
-      std::atexit([]() {
-        if (Kokkos::is_initialized() and not Kokkos::is_finalized()) {
-          Kokkos::finalize();
-        }
-      });
-    }
   }
 };

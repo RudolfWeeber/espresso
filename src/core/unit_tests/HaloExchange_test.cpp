@@ -28,6 +28,7 @@
 
 #include "BondList.hpp"
 #include "BoxGeometry.hpp"
+#include "KokkosGlobalConfig.hpp"
 #include "Particle.hpp"
 #include "cell_system/Cell.hpp"
 #include "ghost_cell_fixture.hpp"
@@ -35,20 +36,11 @@
 #include "ghosts/HaloExchange.hpp"
 #include "ghosts/HaloPlan.hpp"
 
-#include <Kokkos_Core.hpp>
-
 #include <array>
 
 namespace utf = boost::unit_test;
 
-// The cells under test are backed by a ParticleStore, which allocates Kokkos
-// Views and therefore needs an initialized runtime.
-struct GlobalConfig {
-  GlobalConfig() { Kokkos::initialize(); }
-  ~GlobalConfig() { Kokkos::finalize(); }
-};
-
-BOOST_TEST_GLOBAL_CONFIGURATION(GlobalConfig);
+BOOST_TEST_GLOBAL_CONFIGURATION(KokkosGlobalConfig);
 
 /*
  * On two ranks, each rank owns a single particle tagged by its rank. A Push
