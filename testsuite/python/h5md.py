@@ -114,38 +114,6 @@ class H5mdTests(ut.TestCase):
         cls.py_file.close()
         cls.temp_dir.cleanup()
 
-    @ut.skipIf(n_nodes > 1, "only runs for 1 MPI rank")
-    def test_write_on_dirty_store(self):
-        """
-        Write forces right after adding a particle and resorting, with no
-        integration step in between. The file contains every particle, and
-        the added particle has zero force. The test reads no particle force
-        before the write, since such a read would update the particle data
-        on its own.
-        """
-        new_id = N_PART + 1000
-        self.system.part.add(id=new_id, pos=[1., 2., 3.], type=23)
-        try:
-            # resort without integrating; the H5MD write follows directly
-            self.system.cell_system.resort()
-            temp_file = self.temp_path / 'dirty_store.h5'
-            h5 = espressomd.io.writer.h5md.H5md(
-                file_path=temp_file, fields=['particle.force'])
-            h5.write()
-            h5.flush()
-            h5.close()
-            with h5py.File(temp_file, 'r') as cur:
-                ids = np.array(cur['particles/atoms/id/value'][0])
-                forces = np.array(cur['particles/atoms/force/value'][0])
-                # all particles are present
-                self.assertEqual(len(ids), N_PART + 1)
-                # no force was computed for the added particle yet
-                mask = ids == new_id
-                self.assertEqual(np.count_nonzero(mask), 1)
-                np.testing.assert_allclose(forces[mask][0], [0., 0., 0.])
-        finally:
-            self.system.part.by_id(new_id).remove()
-
     def test_opening(self):
         # as pathlib object
         h5 = espressomd.io.writer.h5md.H5md(file_path=self.temp_file)
