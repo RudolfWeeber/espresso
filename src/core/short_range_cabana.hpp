@@ -375,7 +375,6 @@ update_cabana_state(CellStructure &cell_structure,
   }
   auto const rebuild = cell_structure.prepare_verlet_list_cabana(pair_cutoff);
   auto const &unique_particles = cell_structure.get_unique_particles();
-  auto const n_part = unique_particles.size();
   auto const max_id = cell_structure.get_max_unique_particle_id();
   auto &aosoa = cell_structure.get_aosoa();
   // The local particles are the first n_local entries of unique_particles.
@@ -403,8 +402,8 @@ update_cabana_state(CellStructure &cell_structure,
     // before the sweep repopulates it (read O(1) at the dispatch gate).
     aosoa.reset_any_exclusion();
 #endif
-    kokkos_parallel_range_for<execution_space>(
-        "AoSoA write", std::size_t{0}, n_part,
+    cell_structure.for_each_unique_particle_index(
+        "AoSoA write",
         [&unique_particles, &aosoa, &id_to_index, &cell_structure, &pair_count,
          &angle_count, &dihedral_count, local_force_init, init_forces,
          n_local](int const index) {
@@ -498,10 +497,9 @@ update_cabana_state(CellStructure &cell_structure,
     // before the sweep repopulates it (read O(1) at the dispatch gate).
     aosoa.reset_any_exclusion();
 #endif
-    kokkos_parallel_range_for<execution_space>(
-        "AoSoA write", std::size_t{0}, n_part,
-        [&unique_particles, &aosoa, local_force_init, init_forces,
-         n_local](int const index) {
+    cell_structure.for_each_unique_particle_index(
+        "AoSoA write", [&unique_particles, &aosoa, local_force_init,
+                        init_forces, n_local](int const index) {
           auto &p = *unique_particles.at(index);
           commit_particle(p, index, aosoa, false);
           if (init_forces and static_cast<std::size_t>(index) < n_local) {
