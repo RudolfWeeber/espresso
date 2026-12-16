@@ -511,10 +511,13 @@ void System::on_integration_start() {
 
   invalidate_fetch_cache();
 
+  // A rank switches to the link-cell algorithm when it cannot allocate its
+  // Verlet list. The other ranks follow here. Until then, the ranks may use
+  // different pair loops, which only changes the rank-local summation order.
+  cell_structure->use_verlet_list = boost::mpi::all_reduce(
+      ::comm_cart, cell_structure->use_verlet_list, std::logical_and<>());
+
 #ifdef ESPRESSO_ADDITIONAL_CHECKS
-  if (!Utils::Mpi::all_compare(::comm_cart, cell_structure->use_verlet_list)) {
-    runtimeErrorMsg() << "Nodes disagree about use of verlet lists.";
-  }
 #ifdef ESPRESSO_ELECTROSTATICS
   {
     auto const &actor = coulomb.impl->solver;

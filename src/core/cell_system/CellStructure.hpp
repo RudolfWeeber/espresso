@@ -205,11 +205,12 @@ private:
   /** @brief Verlet list skin. */
   double m_verlet_skin = 0.;
   double m_verlet_reuse = 0.;
-  int m_cached_max_local_particle_id = 0;
-  std::size_t m_num_local_particles_cached = 0;
-  /** Number of local particles at the front of @ref m_unique_particles. */
-  std::size_t m_num_unique_local_particles = 0;
-  int m_max_id = 0;
+  /** @brief Largest id of the local and ghost particles. */
+  int m_max_unique_particle_id = 0;
+  /** @brief Number of local particles, without ghosts. */
+  std::size_t m_num_local_particles = 0;
+  /** @brief Longest row of the previous Cabana Verlet list fill. */
+  std::size_t m_previous_longest_verlet_row = 0;
   std::unique_ptr<Kokkos::View<int *, memory_space>> m_id_to_index;
   std::unique_ptr<ForceType> m_local_force;
   /**
@@ -567,19 +568,11 @@ public:
    * this node, or -1 if there are no particles on this node.
    */
   int get_max_local_particle_id() const;
-  int get_cached_max_local_particle_id() const {
-    return m_cached_max_local_particle_id;
-  }
-  std::size_t get_num_local_particles_cached() const {
-    return m_num_local_particles_cached;
-  }
-  /**
-   * @brief Number of local particles in @ref get_unique_particles. They come
-   * first, followed by the ghosts that have no local copy.
-   */
-  std::size_t get_num_unique_local_particles() const {
-    return m_num_unique_local_particles;
-  }
+  /** @brief Largest id of the local and ghost particles, as of the last
+   *  @c set_index_map(). */
+  int get_max_unique_particle_id() const { return m_max_unique_particle_id; }
+  /** @brief Number of local particles, as of the last @c set_index_map(). */
+  std::size_t get_num_local_particles() const { return m_num_local_particles; }
   int get_local_pair_bond_numbers() const;
   int get_local_angle_bond_numbers() const;
   int get_local_dihedral_bond_numbers() const;
@@ -893,8 +886,6 @@ private:
   }
 
 public:
-  auto get_max_id() const { return m_max_id; }
-
   void set_kokkos_handle(std::shared_ptr<KokkosHandle> handle);
   void rebuild_local_properties(double pair_cutoff);
   void reset_local_properties();
@@ -986,13 +977,27 @@ public:
     return rebuild;
   }
 
+  /**
+   * @brief Fill the Cabana Verlet list.
+   * A fill whose longest row exceeds the row capacity is repeated with
+   * rows of that length. If the memory for these rows cannot be allocated,
+   * this rank switches to the link-cell algorithm.
+   * @param kernel               Fills the list from the local cells.
+   * @param rebuild_verlet_list  Whether to fill the list.
+   */
   void rebuild_verlet_list_cabana(auto &&kernel, bool rebuild_verlet_list) {
     assert(is_verlet_list_cabana_rebuild_needed());
     if (rebuild_verlet_list) {
-      kernel(m_decomposition->local_cells(), m_decomposition->box(),
-             *m_verlet_list_cabana);
+      auto const fill = [&]() {
+        kernel(m_decomposition->local_cells(), m_decomposition->box(),
+               *m_verlet_list_cabana);
+      };
+      fill();
+      if (grow_overflowed_verlet_list_cabana()) {
+        fill();
+        assert(not m_verlet_list_cabana->hasOverflow());
+      }
     }
-    // The kernel disables the Verlet list on overflow.
     m_verlet_list_cabana_filled = rebuild_verlet_list and use_verlet_list;
     m_rebuild_verlet_list_cabana = false;
   }
@@ -1004,6 +1009,20 @@ public:
   }
 
 private:
+  /**
+   * @brief Allocate an empty Cabana Verlet list. If the allocation fails,
+   * free the list and switch this rank to the link-cell algorithm.
+   * @param num_rows      Number of rows, one per local particle.
+   * @param row_capacity  Number of neighbors a row can hold.
+   */
+  void realloc_verlet_list_cabana(std::size_t num_rows,
+                                  std::size_t row_capacity);
+  /**
+   * @brief Record the longest row of the Cabana Verlet list. If the list
+   * overflowed, reallocate it with rows of that length.
+   * @return Whether the list was reallocated and can be filled again.
+   */
+  bool grow_overflowed_verlet_list_cabana();
   /** @brief Zero the torque buffers iff a kernel scattered into them since
    *  the last reset (no-op otherwise, and without the ROTATION feature).
    */
