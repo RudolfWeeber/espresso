@@ -218,6 +218,9 @@ update_cabana_state(CellStructure &cell_structure,
           }
         });
     Kokkos::fence();
+    // bonds with unresolved partners are not stored
+    cell_structure.set_local_bond_numbers(pair_count, angle_count,
+                                          dihedral_count);
     using host_space = Kokkos::DefaultHostExecutionSpace;
     auto &bs = cell_structure.bond_state();
     if (pair_count) {

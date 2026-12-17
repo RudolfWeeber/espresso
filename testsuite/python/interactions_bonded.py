@@ -327,16 +327,28 @@ class InteractionsBondedTest(ut.TestCase):
             epsilon=1.0, sigma=1.0, cutoff=1.0, shift="auto")
 
         hb = espressomd.interactions.HarmonicBond(k=1.0, r_0=1.0, r_cut=0.0)
-        system.bonded_inter.add(hb)
+        ab = espressomd.interactions.AngleHarmonic(bend=1.0, phi0=np.pi)
+        db = espressomd.interactions.Dihedral(bend=1.0, mult=1, phase=0.0)
+        for bond in (hb, ab, db):
+            system.bonded_inter.add(bond)
 
-        system.part.add(id=0, pos=[2.5, 5.0, 5.0])
-        system.part.add(id=1, pos=[7.5, 5.0, 5.0])
-        system.part.by_id(0).add_bond((hb, 1))
+        # the bond partners are on the other MPI rank, beyond the ghost layer
+        p0 = system.part.add(id=0, pos=[2.5, 5.0, 5.0])
+        system.part.add(id=1, pos=[7.5, 3.0, 5.0])
+        system.part.add(id=2, pos=[7.5, 5.0, 5.0])
+        system.part.add(id=3, pos=[7.5, 7.0, 6.0])
 
-        # Expect bond resolution error
         error_msg = "ERROR: bond partner not found on local node, could only find: {}"
-        with self.assertRaisesRegex(Exception, error_msg.format(1)):
-            system.integrator.run(0)
+        for bond in [(hb, 1), (ab, 1, 2), (db, 1, 2, 3)]:
+            with self.subTest(bond=bond[0]):
+                p0.delete_all_bonds()
+                p0.add_bond(bond)
+                partner_ids = ", ".join(str(pid) for pid in bond[1:])
+                with self.assertRaisesRegex(Exception, error_msg.format(partner_ids)):
+                    system.integrator.run(0)
+                # the force calculation skips the unresolved bond
+                system.integrator.run(0, recalc_forces=True)
+                np.testing.assert_array_equal(np.copy(system.part.all().f), 0.)
 
 
 if __name__ == '__main__':
