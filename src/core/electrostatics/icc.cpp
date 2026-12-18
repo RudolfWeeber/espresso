@@ -48,6 +48,8 @@
 #include "short_range_cabana.hpp"
 #include "system/System.hpp"
 
+#include <utils/mpi/gather_buffer.hpp>
+
 #include <boost/mpi/collectives/all_reduce.hpp>
 #include <boost/mpi/operations.hpp>
 
@@ -62,6 +64,8 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -233,6 +237,35 @@ static void force_calc_icc(
   Kokkos::fence();
 }
 
+/** @brief Index of an ICC particle in the ICC arrays, or -1. */
+static int icc_index(icc_data const &cfg, int pid) {
+  return (pid >= cfg.first_id and pid < cfg.first_id + cfg.n_icc)
+             ? pid - cfg.first_id
+             : -1;
+}
+
+/** @brief Whether two times differ by @p steps time steps (to 1e-6 of a
+ *  time step: the simulation time accumulates rounding errors). */
+static bool steps_apart(double later, double earlier, double time_step,
+                        int steps) {
+  return time_step > 0. and
+         std::abs((later - earlier) - steps * time_step) <= 1e-6 * time_step;
+}
+
+/**
+ * @brief Whether a call at @p sim_time starts a new MD step that follows the
+ * two steps of @p history: the times are one time step apart each. Repeated
+ * calls at the same time (the start of an integration, energy calculations)
+ * and any other jump in time (a reset, a checkpoint without history) do not.
+ * The decision is the same on all ranks (global times and history).
+ */
+static bool follows_history(icc_history const &history, double sim_time,
+                            double time_step) {
+  return history.n_entries == 2 and
+         steps_apart(sim_time, history.time_now, time_step, 1) and
+         steps_apart(history.time_now, history.time_prev, time_step, 1);
+}
+
 void ICCStar::iteration() {
   try {
     sanity_check();
@@ -250,6 +283,30 @@ void ICCStar::iteration() {
   auto const kernel = coulomb.pair_force_kernel();
   icc_cfg.citeration = 0;
 
+  // Start a new MD step from the charges extrapolated from the two previous
+  // steps: q = 2 q(t) - q(t - dt).
+  auto const sim_time = system.get_sim_time();
+  auto const extrapolated =
+      icc_cfg.extrapolate and
+      follows_history(history, sim_time, system.get_time_step());
+  if (extrapolated) {
+    cell_structure.for_each_local_particle([this](Particle &p) {
+      auto const id = icc_index(icc_cfg, p.id());
+      if (id >= 0) {
+        auto const i = static_cast<std::size_t>(id);
+        p.q() = 2. * history.q_now[i] - history.q_prev[i];
+      }
+    });
+    cell_structure.ghosts_update(Cells::DATA_PART_PROPERTIES);
+    update_aosoa_charges(cell_structure);
+  }
+  // A fixed number of iterations instead of the convergence test; with
+  // extrapolation only in the calls that extrapolated.
+  auto const fixed = icc_cfg.iterations > 0 and
+                     (extrapolated or not icc_cfg.extrapolate);
+  auto const n_iterations =
+      fixed ? icc_cfg.iterations : icc_cfg.max_iterations;
+
   using execution_space = Kokkos::DefaultHostExecutionSpace;
   auto const &unique_particles = cell_structure.get_unique_particles();
   auto &local_force = cell_structure.get_local_force();
@@ -258,7 +315,7 @@ void ICCStar::iteration() {
   auto const n_local = cell_structure.count_local_particles();
   std::vector<double> running_density_max;
 
-  for (int j = 0; j < icc_cfg.max_iterations; j++) {
+  for (int j = 0; j < n_iterations; j++) {
     auto charge_density_max = 0.;
 
     // calculate electrostatic forces (SR+LR) excluding self-interactions
@@ -392,7 +449,7 @@ void ICCStar::iteration() {
     boost::mpi::all_reduce(comm_cart, max_rel_diff, global_max_rel_diff,
                            boost::mpi::maximum<double>());
 
-    if (global_max_rel_diff < icc_cfg.convergence)
+    if (not fixed and global_max_rel_diff < icc_cfg.convergence)
       break;
   }
 
@@ -401,12 +458,90 @@ void ICCStar::iteration() {
   // charge update does not accumulate on top of stale contributions.
   cell_structure.reset_local_force_buffers();
 
-  if (global_max_rel_diff > icc_cfg.convergence) {
+  if (not fixed and global_max_rel_diff > icc_cfg.convergence) {
     runtimeErrorMsg()
         << "ICC failed to converge in the given number of maximal steps.";
   }
 
+  if (icc_cfg.extrapolate) {
+    // A call at a new time shifts the history; a repeated call at the same
+    // time replaces the newest entry.
+    if (history.n_entries == 0 or
+        not steps_apart(sim_time, history.time_now, system.get_time_step(),
+                        0)) {
+      std::swap(history.q_prev, history.q_now);
+      history.time_prev = history.time_now;
+      history.time_now = sim_time;
+      history.n_entries = std::min(history.n_entries + 1, 2);
+    }
+    auto const n = static_cast<std::size_t>(icc_cfg.n_icc);
+    history.q_prev.resize(n);
+    history.q_now.resize(n);
+    cell_structure.for_each_local_particle([this](Particle const &p) {
+      auto const id = icc_index(icc_cfg, p.id());
+      if (id >= 0) {
+        history.q_now[static_cast<std::size_t>(id)] = p.q();
+      }
+    });
+  }
+
   system.on_particle_charge_change();
+}
+
+icc_history ICCStar::gather_history() const {
+  auto const &cell_structure = *get_system().cell_structure;
+  std::vector<int> ids;
+  std::vector<double> q_prev;
+  std::vector<double> q_now;
+  if (history.n_entries > 0) {
+    cell_structure.for_each_local_particle(
+        [&](Particle const &p) {
+          auto const id = icc_index(icc_cfg, p.id());
+          if (id >= 0) {
+            auto const i = static_cast<std::size_t>(id);
+            ids.push_back(id);
+            q_prev.push_back(history.q_prev[i]);
+            q_now.push_back(history.q_now[i]);
+          }
+        },
+        false); // serial: the three buffers in the same order
+  }
+  Utils::Mpi::gather_buffer(ids, comm_cart);
+  Utils::Mpi::gather_buffer(q_prev, comm_cart);
+  Utils::Mpi::gather_buffer(q_now, comm_cart);
+  icc_history out;
+  out.n_entries = history.n_entries;
+  out.time_prev = history.time_prev;
+  out.time_now = history.time_now;
+  if (comm_cart.rank() == 0 and history.n_entries > 0) {
+    auto const n = static_cast<std::size_t>(icc_cfg.n_icc);
+    if (ids.size() != n) {
+      throw std::runtime_error("ICC history: found " +
+                               std::to_string(ids.size()) + " of the " +
+                               std::to_string(n) + " ICC particles");
+    }
+    out.q_prev.assign(n, 0.);
+    out.q_now.assign(n, 0.);
+    for (std::size_t k = 0; k < ids.size(); ++k) {
+      auto const i = static_cast<std::size_t>(ids[k]);
+      out.q_prev[i] = q_prev[k];
+      out.q_now[i] = q_now[k];
+    }
+  }
+  return out;
+}
+
+void ICCStar::set_history(icc_history new_history) {
+  if (new_history.n_entries < 0 or new_history.n_entries > 2) {
+    throw std::domain_error("ICC history: 'n_entries' must be 0, 1 or 2");
+  }
+  auto const n = static_cast<std::size_t>(icc_cfg.n_icc);
+  if (new_history.n_entries > 0 and
+      (new_history.q_prev.size() != n or new_history.q_now.size() != n)) {
+    throw std::invalid_argument(
+        "ICC history: 'q_prev' and 'q_now' need one entry per ICC particle");
+  }
+  history = std::move(new_history);
 }
 
 void icc_data::sanity_checks() const {
@@ -418,6 +553,8 @@ void icc_data::sanity_checks() const {
     throw std::domain_error("Parameter 'relaxation' must be >= 0 and <= 2");
   if (max_iterations <= 0)
     throw std::domain_error("Parameter 'max_iterations' must be > 0");
+  if (iterations < 0)
+    throw std::domain_error("Parameter 'iterations' must be >= 0");
   if (first_id < 0)
     throw std::domain_error("Parameter 'first_id' must be >= 0");
   if (eps_out <= 0.)

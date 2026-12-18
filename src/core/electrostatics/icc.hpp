@@ -81,13 +81,37 @@ struct icc_data {
   int citeration;
   /** first ICC particle id */
   int first_id;
+  /** start a new MD step from the charges extrapolated linearly from the
+   *  two previous steps (@ref ICCStar::iteration) */
+  bool extrapolate = false;
+  /** if > 0: this many iterations per call instead of the convergence test
+   *  (with @ref extrapolate, only in calls that extrapolated) */
+  int iterations = 0;
 
   void sanity_checks() const;
+};
+
+/**
+ * @brief Induced charges of the two previous MD steps, for the extrapolation.
+ *
+ * Indexed by ICC particle (id - first_id). Each rank fills the entries of
+ * its local ICC particles; ICC particles are fixed and keep their rank.
+ * @ref times holds the simulation times of the entries @ref q_prev and
+ * @ref q_now; @ref n_entries says how many of them are set (0, 1 or 2).
+ */
+struct icc_history {
+  int n_entries = 0;
+  double time_prev = 0.;
+  double time_now = 0.;
+  std::vector<double> q_prev;
+  std::vector<double> q_now;
 };
 
 struct ICCStar : public System::Leaf<ICCStar> {
   /** ICC parameters */
   icc_data icc_cfg;
+  /** induced charges of the previous MD steps (@ref icc_data::extrapolate) */
+  icc_history history;
 
   ICCStar(icc_data data);
 
@@ -96,6 +120,13 @@ struct ICCStar : public System::Leaf<ICCStar> {
    * self-consistently.
    */
   void iteration();
+
+  /** @brief The history on the head node, gathered from all ranks: per ICC
+   *  particle (id - first_id) the charges q_prev and q_now (collective). */
+  icc_history gather_history() const;
+  /** @brief Set the history on every rank (collective; the same values on
+   *  all ranks, e.g. from a checkpoint). */
+  void set_history(icc_history new_history);
 
   void on_activation() const;
   void sanity_checks_active_solver() const;

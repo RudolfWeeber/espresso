@@ -36,6 +36,8 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace ScriptInterface {
 namespace Coulomb {
@@ -73,6 +75,10 @@ public:
          [this]() { return actor()->icc_cfg.citeration; }},
         {"first_id", AutoParameter::read_only,
          [this]() { return actor()->icc_cfg.first_id; }},
+        {"extrapolate", AutoParameter::read_only,
+         [this]() { return actor()->icc_cfg.extrapolate; }},
+        {"iterations", AutoParameter::read_only,
+         [this]() { return actor()->icc_cfg.iterations; }},
     });
   }
 
@@ -98,13 +104,41 @@ public:
         get_value<double>(params, "relaxation"),
         0,
         get_value<int>(params, "first_id"),
+        get_value_or<bool>(params, "extrapolate", false),
+        get_value_or<int>(params, "iterations", 0),
     };
     context()->parallel_try_catch([&]() {
       m_actor = std::make_shared<CoreActorClass>(std::move(icc_parameters));
     });
   }
 
-  Variant do_call_method(std::string const &name, VariantMap const &) override {
+  Variant do_call_method(std::string const &name,
+                         VariantMap const &params) override {
+    if (name == "get_charge_history") {
+      // collective: every rank contributes its ICC particles
+      auto const history = actor()->gather_history();
+      if (not context()->is_head_node() or history.n_entries == 0) {
+        return {};
+      }
+      return VariantMap{{"n_entries", history.n_entries},
+                        {"time_prev", history.time_prev},
+                        {"time_now", history.time_now},
+                        {"q_prev", history.q_prev},
+                        {"q_now", history.q_now}};
+    }
+    if (name == "set_charge_history") {
+      ::icc_history history;
+      history.n_entries = get_value<int>(params, "n_entries");
+      if (history.n_entries > 0) {
+        history.time_prev = get_value<double>(params, "time_prev");
+        history.time_now = get_value<double>(params, "time_now");
+        history.q_prev = get_value<std::vector<double>>(params, "q_prev");
+        history.q_now = get_value<std::vector<double>>(params, "q_now");
+      }
+      context()->parallel_try_catch(
+          [&]() { actor()->set_history(std::move(history)); });
+      return {};
+    }
     if (name == "activate") {
       context()->parallel_try_catch([&]() {
         auto &system = get_system();
