@@ -17,6 +17,8 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #
 
+import numpy as np
+
 from .script_interface import ScriptInterfaceHelper, script_interface_register
 from .code_features import has_features
 
@@ -82,6 +84,21 @@ class ICC(ElectrostaticExtensions):
         induction.
     epsilons : (``n_icc``, ) array_like :obj:`float`
         Dielectric constant associated to the areas.
+    extrapolate : :obj:`bool`, optional
+        Start a new MD step from the induced charges extrapolated linearly
+        from the two previous steps, ``2 q(t) - q(t - dt)``, instead of the
+        present charges. A call counts as a new step when the simulation time
+        is one time step after that of the last call, which was itself one
+        time step after the one before; repeated calls at the same time (the
+        start of an integration, energy calculations) and any other change
+        of time start from the present charges. See
+        :meth:`get_charge_history` to keep the history across a checkpoint.
+    iterations : :obj:`int`, optional
+        If > 0, perform this many iterations per call instead of iterating
+        until ``convergence``; with ``extrapolate``, only in calls that
+        extrapolated (the others iterate until ``convergence``). With
+        ``extrapolate`` and one iteration, the scheme is stable for
+        ``relaxation < 4/3 * (eps + eps_out) / (2 * eps)``.
 
     """
     _so_name = "Coulomb::ICCStar"
@@ -90,7 +107,8 @@ class ICC(ElectrostaticExtensions):
     def valid_keys(self):
         return {"n_icc", "convergence", "relaxation", "ext_field",
                 "max_iterations", "first_id", "eps_out", "normals",
-                "areas", "sigmas", "epsilons", "check_neutrality"}
+                "areas", "sigmas", "epsilons", "check_neutrality",
+                "extrapolate", "iterations"}
 
     def required_keys(self):
         return {"n_icc", "normals", "areas", "epsilons"}
@@ -102,7 +120,9 @@ class ICC(ElectrostaticExtensions):
                 "max_iterations": 100,
                 "first_id": 0,
                 "eps_out": 1,
-                "check_neutrality": True}
+                "check_neutrality": True,
+                "extrapolate": False,
+                "iterations": 0}
 
     def last_iterations(self):
         """
@@ -116,3 +136,42 @@ class ICC(ElectrostaticExtensions):
 
         """
         return self.citeration
+
+    def get_charge_history(self):
+        """
+        Induced charges of the two previous MD steps (``extrapolate``).
+
+        Returns
+        -------
+        history : :obj:`dict` or ``None``
+            ``n_entries`` (1 or 2), the simulation times ``time_prev`` and
+            ``time_now`` and per ICC particle the charges ``q_prev`` and
+            ``q_now`` (arrays of length ``n_icc``, ordered by particle id),
+            or ``None`` without a history.
+
+        """
+        history = self.call_method("get_charge_history")
+        if not history:
+            return None
+        return {"n_entries": int(history["n_entries"]),
+                "time_prev": float(history["time_prev"]),
+                "time_now": float(history["time_now"]),
+                "q_prev": np.array(history["q_prev"], dtype=float),
+                "q_now": np.array(history["q_now"], dtype=float)}
+
+    def set_charge_history(self, history):
+        """
+        Restore a history from :meth:`get_charge_history` (``None``: clear it),
+        e.g. after loading a checkpoint, so that the next steps extrapolate as
+        the uninterrupted run did.
+
+        """
+        if history is None:
+            self.call_method("set_charge_history", n_entries=0)
+            return
+        self.call_method(
+            "set_charge_history", n_entries=int(history["n_entries"]),
+            time_prev=float(history["time_prev"]),
+            time_now=float(history["time_now"]),
+            q_prev=[float(x) for x in history["q_prev"]],
+            q_now=[float(x) for x in history["q_now"]])
