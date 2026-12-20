@@ -95,9 +95,21 @@ struct icc_data {
  * @brief Induced charges of the two previous MD steps, for the extrapolation.
  *
  * Indexed by ICC particle (id - first_id). Each rank fills the entries of
- * its local ICC particles; ICC particles are fixed and keep their rank.
- * @ref times holds the simulation times of the entries @ref q_prev and
- * @ref q_now; @ref n_entries says how many of them are set (0, 1 or 2).
+ * its local ICC particles. @ref time_prev and @ref time_now hold the
+ * simulation times of the entries @ref q_prev and @ref q_now; @ref n_entries
+ * says how many of them are set (0, 1 or 2).
+ *
+ * @ref q_start holds the charges the call at @ref time_now started from and
+ * @ref extrapolated whether that call extrapolated. A repeated call at
+ * @ref time_now (the start of an integration, energy calculations) restarts
+ * from them and replaces @ref q_now, so it reproduces the charges of the
+ * step instead of iterating further from them. Without @ref q_start (a
+ * history set without it), a repeated call starts from the present charges.
+ *
+ * @ref local_now and @ref local_prev mark the entries this rank holds (it
+ * wrote them for its local ICC particles, or they were set on all ranks).
+ * If an ICC particle changed rank, its new owner lacks the entries; the
+ * calls then iterate until convergence until the history is complete again.
  */
 struct icc_history {
   int n_entries = 0;
@@ -105,6 +117,10 @@ struct icc_history {
   double time_now = 0.;
   std::vector<double> q_prev;
   std::vector<double> q_now;
+  std::vector<double> q_start;
+  bool extrapolated = false;
+  std::vector<char> local_prev;
+  std::vector<char> local_now;
 };
 
 struct ICCStar : public System::Leaf<ICCStar> {

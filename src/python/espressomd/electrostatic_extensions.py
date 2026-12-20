@@ -89,9 +89,12 @@ class ICC(ElectrostaticExtensions):
         from the two previous steps, ``2 q(t) - q(t - dt)``, instead of the
         present charges. A call counts as a new step when the simulation time
         is one time step after that of the last call, which was itself one
-        time step after the one before; repeated calls at the same time (the
-        start of an integration, energy calculations) and any other change
-        of time start from the present charges. See
+        time step after the one before. Repeated calls at the same time (the
+        start of an integration, energy calculations) redo the call at that
+        time from the charges it started from, so they do not change the
+        dynamics. Any other change of time starts from the present charges.
+        If ICC particles change MPI rank, the calls iterate until
+        ``convergence`` until the new owners hold two steps. See
         :meth:`get_charge_history` to keep the history across a checkpoint.
     iterations : :obj:`int`, optional
         If > 0, perform this many iterations per call instead of iterating
@@ -145,9 +148,14 @@ class ICC(ElectrostaticExtensions):
         -------
         history : :obj:`dict` or ``None``
             ``n_entries`` (1 or 2), the simulation times ``time_prev`` and
-            ``time_now`` and per ICC particle the charges ``q_prev`` and
+            ``time_now``, per ICC particle the charges ``q_prev`` and
             ``q_now`` (arrays of length ``n_icc``, ordered by particle id),
-            or ``None`` without a history.
+            the charges ``q_start`` the call at ``time_now`` started from
+            and whether it ``extrapolated``, or ``None`` without a history.
+            A repeated call at ``time_now`` (the start of an integration,
+            energy calculations) restarts from ``q_start`` and so reproduces
+            the charges of that step. Entries that the present owner of an
+            ICC particle does not hold (it changed MPI rank) are dropped.
 
         """
         history = self.call_method("get_charge_history")
@@ -157,21 +165,31 @@ class ICC(ElectrostaticExtensions):
                 "time_prev": float(history["time_prev"]),
                 "time_now": float(history["time_now"]),
                 "q_prev": np.array(history["q_prev"], dtype=float),
-                "q_now": np.array(history["q_now"], dtype=float)}
+                "q_now": np.array(history["q_now"], dtype=float),
+                "q_start": np.array(history["q_start"], dtype=float)
+                if "q_start" in history else None,
+                "extrapolated": bool(history["extrapolated"])}
 
     def set_charge_history(self, history):
         """
         Restore a history from :meth:`get_charge_history` (``None``: clear it),
         e.g. after loading a checkpoint, so that the next steps extrapolate as
-        the uninterrupted run did.
+        the uninterrupted run did. A history without ``q_start`` and
+        ``extrapolated`` (saved before they were added) is accepted; the
+        first call at ``time_now`` then iterates from the present charges
+        until ``convergence`` and replaces ``q_now``, so the resumed run
+        deviates from the uninterrupted one beyond round-off.
 
         """
         if history is None:
             self.call_method("set_charge_history", n_entries=0)
             return
-        self.call_method(
-            "set_charge_history", n_entries=int(history["n_entries"]),
-            time_prev=float(history["time_prev"]),
-            time_now=float(history["time_now"]),
-            q_prev=[float(x) for x in history["q_prev"]],
-            q_now=[float(x) for x in history["q_now"]])
+        params = {"n_entries": int(history["n_entries"]),
+                  "time_prev": float(history["time_prev"]),
+                  "time_now": float(history["time_now"]),
+                  "q_prev": [float(x) for x in history["q_prev"]],
+                  "q_now": [float(x) for x in history["q_now"]]}
+        if history.get("q_start") is not None:
+            params["q_start"] = [float(x) for x in history["q_start"]]
+            params["extrapolated"] = bool(history.get("extrapolated", False))
+        self.call_method("set_charge_history", **params)
