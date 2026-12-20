@@ -200,8 +200,8 @@ class TestICCExtrapolation(ut.TestCase):
 
     def test_calls_outside_of_the_force_calculation_keep_the_forces(self):
         """ICC runs at the start of every integration and in every energy
-        calculation; the forces it leaves on the particles are recomputed
-        before the next time step."""
+        calculation; there, it restores the forces it overwrote, so the
+        next time step starts from them without a force recalculation."""
         self.icc()
         self.system.non_bonded_inter[0, 0].wca.set_params(
             epsilon=1., sigma=1.)
@@ -212,6 +212,7 @@ class TestICCExtrapolation(ut.TestCase):
             f_wca = np.copy(pair.f)
             self.assertGreater(f_wca[1, 0], 100.)
             self.system.analysis.energy()
+            np.testing.assert_allclose(np.copy(pair.f), f_wca, atol=1e-6)
             self.system.integrator.run(0)
             np.testing.assert_allclose(np.copy(pair.f), f_wca, atol=1e-6)
         finally:

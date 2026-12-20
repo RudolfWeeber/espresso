@@ -538,12 +538,6 @@ void ICCStar::iteration() {
   }
 
   system.on_particle_charge_change();
-  // The iterations replaced the particle forces by the electrostatic forces
-  // on the induced charges. A call outside of the force calculation (the
-  // start of an integration, energy calculations) must not leave them for
-  // the next time step; in the force calculation, the forces are computed
-  // next and the flag is cleared.
-  system.propagation->recalc_forces = true;
 }
 
 icc_history ICCStar::gather_history() const {
