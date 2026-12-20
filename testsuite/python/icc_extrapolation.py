@@ -17,6 +17,7 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #
 
+import os
 import unittest as ut
 import unittest_decorators as utx
 import espressomd
@@ -65,6 +66,15 @@ class TestICCExtrapolation(ut.TestCase):
     def tearDown(self):
         self.system.electrostatics.clear()
         self.system.part.clear()
+
+    def atol_restart(self):
+        """Bit-identical with one MPI rank or one OpenMP thread; with both,
+        the ICC force summation varies in the last bit."""
+        n_nodes = self.system.cell_system.get_state()["n_nodes"]
+        n_threads = int(os.environ.get("OMP_NUM_THREADS") or 0)
+        if n_nodes == 1 or n_threads == 1:
+            return 0.
+        return 1e-13
 
     def icc(self, **params):
         icc = espressomd.electrostatic_extensions.ICC(
@@ -148,14 +158,13 @@ class TestICCExtrapolation(ut.TestCase):
             resumed = self.state()
             deviation = np.max(np.abs(resumed["q"] - uninterrupted["q"]))
             if restore_history:
-                # bit-identical with one OpenMP thread or one MPI rank; with
-                # both, the ICC force summation varies in the last bit
                 for key in ("pos", "v", "q"):
-                    np.testing.assert_allclose(resumed[key],
-                                               uninterrupted[key],
-                                               rtol=0., atol=1e-15)
+                    np.testing.assert_allclose(
+                        resumed[key], uninterrupted[key], rtol=0.,
+                        atol=self.atol_restart())
             else:
                 # the first two steps converge instead of extrapolating
+                self.assertGreater(deviation, 100. * self.atol_restart())
                 self.assertGreater(deviation, 1e-12)
 
     def test_calls_outside_of_the_force_calculation_keep_the_forces(self):
