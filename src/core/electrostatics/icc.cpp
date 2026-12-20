@@ -282,13 +282,51 @@ void ICCStar::iteration() {
   auto const kernel = coulomb.pair_force_kernel();
   icc_cfg.citeration = 0;
 
-  // Start a new MD step from the charges extrapolated from the two previous
-  // steps: q = 2 q(t) - q(t - dt).
   auto const sim_time = system.get_sim_time();
-  auto const extrapolated =
-      icc_cfg.extrapolate and
-      follows_history(history, sim_time, system.get_time_step());
-  if (extrapolated) {
+  auto const time_step = system.get_time_step();
+  auto const n_icc = static_cast<std::size_t>(icc_cfg.n_icc);
+  // A repeated call at the time of the newest entry restarts from the
+  // charges that call started from (q_start); a call at the next time step
+  // starts from the charges extrapolated from the two previous steps,
+  // q = 2 q(t) - q(t - dt). Both need the entries of all local ICC particles
+  // on this rank; the decision is collective.
+  auto const repeated = icc_cfg.extrapolate and history.n_entries > 0 and
+                        steps_apart(sim_time, history.time_now, time_step, 0);
+  auto restart = false;
+  auto extrapolated = false;
+  if (icc_cfg.extrapolate) {
+    auto const holds = [](std::vector<char> const &local, int id) {
+      return static_cast<std::size_t>(id) < local.size() and
+             local[static_cast<std::size_t>(id)] != 0;
+    };
+    auto holds_now = true;
+    auto holds_prev = true;
+    cell_structure.for_each_local_particle(
+        [&](Particle const &p) {
+          auto const id = icc_index(icc_cfg, p.id());
+          if (id >= 0) {
+            holds_now = holds_now and holds(history.local_now, id);
+            holds_prev = holds_prev and holds(history.local_prev, id);
+          }
+        },
+        false);
+    auto const holds_local = (holds_now ? 1 : 0) | (holds_prev ? 2 : 0);
+    auto const holds_all = boost::mpi::all_reduce(
+        comm_cart, holds_local, boost::mpi::bitwise_and<int>());
+    restart =
+        repeated and history.q_start.size() == n_icc and (holds_all & 1) != 0;
+    extrapolated = not repeated and
+                   follows_history(history, sim_time, time_step) and
+                   holds_all == 3;
+  }
+  if (restart) {
+    cell_structure.for_each_local_particle([this](Particle &p) {
+      auto const id = icc_index(icc_cfg, p.id());
+      if (id >= 0) {
+        p.q() = history.q_start[static_cast<std::size_t>(id)];
+      }
+    });
+  } else if (extrapolated) {
     cell_structure.for_each_local_particle([this](Particle &p) {
       auto const id = icc_index(icc_cfg, p.id());
       if (id >= 0) {
@@ -296,8 +334,21 @@ void ICCStar::iteration() {
         p.q() = 2. * history.q_now[i] - history.q_prev[i];
       }
     });
+  }
+  if (restart or extrapolated) {
     cell_structure.ghosts_update(Cells::DATA_PART_PROPERTIES);
     update_aosoa_charges(cell_structure);
+  }
+  if (restart) {
+    extrapolated = history.extrapolated;
+  } else if (icc_cfg.extrapolate) {
+    history.q_start.resize(n_icc);
+    cell_structure.for_each_local_particle([this](Particle const &p) {
+      auto const id = icc_index(icc_cfg, p.id());
+      if (id >= 0) {
+        history.q_start[static_cast<std::size_t>(id)] = p.q();
+      }
+    });
   }
   // A fixed number of iterations instead of the convergence test; with
   // extrapolation only in the calls that extrapolated.
@@ -464,20 +515,24 @@ void ICCStar::iteration() {
   if (icc_cfg.extrapolate) {
     // A call at a new time shifts the history; a repeated call at the same
     // time replaces the newest entry.
-    if (history.n_entries == 0 or not steps_apart(sim_time, history.time_now,
-                                                  system.get_time_step(), 0)) {
+    if (not repeated) {
       std::swap(history.q_prev, history.q_now);
+      std::swap(history.local_prev, history.local_now);
       history.time_prev = history.time_now;
       history.time_now = sim_time;
       history.n_entries = std::min(history.n_entries + 1, 2);
     }
-    auto const n = static_cast<std::size_t>(icc_cfg.n_icc);
-    history.q_prev.resize(n);
-    history.q_now.resize(n);
+    history.extrapolated = extrapolated;
+    history.q_prev.resize(n_icc);
+    history.q_now.resize(n_icc);
+    history.local_prev.resize(n_icc, 0);
+    history.local_now.assign(n_icc, 0);
     cell_structure.for_each_local_particle([this](Particle const &p) {
       auto const id = icc_index(icc_cfg, p.id());
       if (id >= 0) {
-        history.q_now[static_cast<std::size_t>(id)] = p.q();
+        auto const i = static_cast<std::size_t>(id);
+        history.q_now[i] = p.q();
+        history.local_now[i] = 1;
       }
     });
   }
@@ -493,42 +548,69 @@ void ICCStar::iteration() {
 
 icc_history ICCStar::gather_history() const {
   auto const &cell_structure = *get_system().cell_structure;
+  auto const n = static_cast<std::size_t>(icc_cfg.n_icc);
+  auto const has_start = history.q_start.size() == n;
   std::vector<int> ids;
+  std::vector<int> levels;
   std::vector<double> q_prev;
   std::vector<double> q_now;
+  std::vector<double> q_start;
   if (history.n_entries > 0) {
     cell_structure.for_each_local_particle(
         [&](Particle const &p) {
           auto const id = icc_index(icc_cfg, p.id());
           if (id >= 0) {
             auto const i = static_cast<std::size_t>(id);
+            auto const holds = [i](std::vector<char> const &local) {
+              return i < local.size() and local[i] != 0;
+            };
+            // the number of entries this rank holds for the particle
+            levels.push_back(holds(history.local_now)
+                                 ? (holds(history.local_prev) ? 2 : 1)
+                                 : 0);
             ids.push_back(id);
             q_prev.push_back(history.q_prev[i]);
             q_now.push_back(history.q_now[i]);
+            q_start.push_back(has_start ? history.q_start[i] : 0.);
           }
         },
-        false); // serial: the three buffers in the same order
+        false); // serial: the buffers in the same order
   }
   Utils::Mpi::gather_buffer(ids, comm_cart);
+  Utils::Mpi::gather_buffer(levels, comm_cart);
   Utils::Mpi::gather_buffer(q_prev, comm_cart);
   Utils::Mpi::gather_buffer(q_now, comm_cart);
+  Utils::Mpi::gather_buffer(q_start, comm_cart);
   icc_history out;
   out.n_entries = history.n_entries;
   out.time_prev = history.time_prev;
   out.time_now = history.time_now;
+  out.extrapolated = history.extrapolated;
   if (comm_cart.rank() == 0 and history.n_entries > 0) {
-    auto const n = static_cast<std::size_t>(icc_cfg.n_icc);
     if (ids.size() != n) {
       throw std::runtime_error("ICC history: found " +
                                std::to_string(ids.size()) + " of the " +
                                std::to_string(n) + " ICC particles");
     }
+    // entries that the present owner of a particle does not hold (it changed
+    // rank) are dropped: only the complete entries are returned
+    out.n_entries =
+        std::min(history.n_entries, *std::ranges::min_element(levels));
+    if (out.n_entries == 0) {
+      return icc_history{};
+    }
     out.q_prev.assign(n, 0.);
     out.q_now.assign(n, 0.);
+    if (has_start) {
+      out.q_start.assign(n, 0.);
+    }
     for (std::size_t k = 0; k < ids.size(); ++k) {
       auto const i = static_cast<std::size_t>(ids[k]);
       out.q_prev[i] = q_prev[k];
       out.q_now[i] = q_now[k];
+      if (has_start) {
+        out.q_start[i] = q_start[k];
+      }
     }
   }
   return out;
@@ -544,6 +626,17 @@ void ICCStar::set_history(icc_history new_history) {
     throw std::invalid_argument(
         "ICC history: 'q_prev' and 'q_now' need one entry per ICC particle");
   }
+  if (new_history.n_entries > 0 and not new_history.q_start.empty() and
+      new_history.q_start.size() != n) {
+    throw std::invalid_argument(
+        "ICC history: 'q_start' needs one entry per ICC particle");
+  }
+  if (new_history.n_entries == 0) {
+    new_history = icc_history{};
+  }
+  // every rank holds the full arrays
+  new_history.local_now.assign(n, new_history.n_entries >= 1 ? 1 : 0);
+  new_history.local_prev.assign(n, new_history.n_entries == 2 ? 1 : 0);
   history = std::move(new_history);
 }
 

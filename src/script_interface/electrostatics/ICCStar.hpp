@@ -120,11 +120,16 @@ public:
       if (not context()->is_head_node() or history.n_entries == 0) {
         return {};
       }
-      return VariantMap{{"n_entries", history.n_entries},
-                        {"time_prev", history.time_prev},
-                        {"time_now", history.time_now},
-                        {"q_prev", history.q_prev},
-                        {"q_now", history.q_now}};
+      auto out = VariantMap{{"n_entries", history.n_entries},
+                            {"time_prev", history.time_prev},
+                            {"time_now", history.time_now},
+                            {"q_prev", history.q_prev},
+                            {"q_now", history.q_now},
+                            {"extrapolated", history.extrapolated}};
+      if (not history.q_start.empty()) {
+        out["q_start"] = history.q_start;
+      }
+      return out;
     }
     if (name == "set_charge_history") {
       ::icc_history history;
@@ -134,6 +139,12 @@ public:
         history.time_now = get_value<double>(params, "time_now");
         history.q_prev = get_value<std::vector<double>>(params, "q_prev");
         history.q_now = get_value<std::vector<double>>(params, "q_now");
+        // optional: histories saved without them restart from the present
+        // charges in a repeated call at time_now
+        history.q_start = get_value_or<std::vector<double>>(
+            params, "q_start", std::vector<double>{});
+        history.extrapolated =
+            get_value_or<bool>(params, "extrapolated", false);
       }
       context()->parallel_try_catch(
           [&]() { actor()->set_history(std::move(history)); });

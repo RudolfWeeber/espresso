@@ -17,6 +17,8 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #
 
+import itertools
+import math
 import os
 import unittest as ut
 import unittest_decorators as utx
@@ -109,6 +111,25 @@ class TestICCExtrapolation(ut.TestCase):
             icc.set_charge_history({"n_entries": 2, "time_prev": 0.,
                                     "time_now": 0.01, "q_prev": [0.],
                                     "q_now": [0.]})
+        n = N_SIDE**2
+        old_format = {"n_entries": 2, "time_prev": 0., "time_now": 0.01,
+                      "q_prev": np.zeros(n), "q_now": np.ones(n)}
+        with self.assertRaisesRegex(ValueError, "'q_start' needs one entry"):
+            icc.set_charge_history(old_format | {"q_start": [0.],
+                                                 "extrapolated": True})
+        # a history saved without 'q_start' is accepted
+        icc.set_charge_history(old_format)
+        history = icc.get_charge_history()
+        self.assertIsNone(history["q_start"])
+        self.assertFalse(history["extrapolated"])
+        np.testing.assert_array_equal(history["q_now"], np.ones(n))
+        icc.set_charge_history(old_format | {"q_start": np.full(n, 2.),
+                                             "extrapolated": True})
+        history = icc.get_charge_history()
+        np.testing.assert_array_equal(history["q_start"], np.full(n, 2.))
+        self.assertTrue(history["extrapolated"])
+        icc.set_charge_history(None)
+        self.assertIsNone(icc.get_charge_history())
 
     def test_extrapolation_follows_the_converged_charges(self):
         start = self.state()
@@ -141,7 +162,11 @@ class TestICCExtrapolation(ut.TestCase):
         self.system.integrator.run(20)
         middle = self.state()
         history = self.system.electrostatics.extension.get_charge_history()
-        self.system.integrator.run(20, recalc_forces=True)
+        self.assertTrue(history["extrapolated"])
+        self.assertEqual(len(history["q_start"]), N_SIDE**2)
+        # chunks without a force recalculation at the chunk boundary
+        self.system.integrator.run(10)
+        self.system.integrator.run(10)
         uninterrupted = self.state()
 
         for restore_history in (True, False):
@@ -154,7 +179,13 @@ class TestICCExtrapolation(ut.TestCase):
                 for key in ("q_prev", "q_now"):
                     np.testing.assert_array_equal(restored[key],
                                                   history[key])
-            self.system.integrator.run(20, recalc_forces=True)
+            # repeated calls at the same time (energies, the force
+            # recalculation at the start of an integration) do not change
+            # the dynamics
+            self.system.analysis.energy()
+            self.system.integrator.run(10, recalc_forces=True)
+            self.system.analysis.energy()
+            self.system.integrator.run(10, recalc_forces=True)
             resumed = self.state()
             deviation = np.max(np.abs(resumed["q"] - uninterrupted["q"]))
             if restore_history:
@@ -185,6 +216,63 @@ class TestICCExtrapolation(ut.TestCase):
             np.testing.assert_allclose(np.copy(pair.f), f_wca, atol=1e-6)
         finally:
             self.system.non_bonded_inter.reset()
+
+    def test_chunked_run_is_bit_identical(self):
+        params = {"extrapolate": True, "iterations": 1, "relaxation": 0.7}
+        start = self.state()
+        self.icc(**params)
+        self.system.integrator.run(30)
+        continuous = self.state()
+        self.system.electrostatics.extension = None
+        self.restore(start)
+        self.icc(**params)
+        self.system.integrator.run(20)
+        self.system.analysis.energy()
+        self.system.integrator.run(5)
+        self.system.integrator.run(5)
+        chunked = self.state()
+        for key in ("pos", "v", "q"):
+            np.testing.assert_allclose(chunked[key], continuous[key],
+                                       rtol=0., atol=self.atol_restart())
+
+    def test_icc_particles_changing_rank(self):
+        """An ICC particle that changes rank has no history on its new
+        owner: the calls iterate until convergence until the new owner
+        holds two steps, instead of extrapolating from stale entries."""
+        n_nodes = self.system.cell_system.get_state()["n_nodes"]
+        if n_nodes == 1:
+            self.skipTest("needs more than one MPI rank")
+        node_grid = np.copy(self.system.cell_system.node_grid)
+        # the Coulomb range allows at most 3 domains per direction
+        other_grid = [g for g in itertools.product(range(1, 4), repeat=3)
+                      if math.prod(g) == n_nodes
+                      and not np.array_equal(g, node_grid)][0]
+        params = {"extrapolate": True, "iterations": 1, "relaxation": 0.7}
+        start = self.state()
+        self.icc(**params)
+        self.system.integrator.run(20)
+        self.system.integrator.run(3, recalc_forces=True)
+        q_ref = np.copy(self.sites.q)
+
+        self.system.electrostatics.extension = None
+        self.restore(start)
+        icc = self.icc(**params)
+        try:
+            self.system.integrator.run(20)
+            self.system.cell_system.node_grid = other_grid
+            self.system.cell_system.resort()
+            # the new owners lack the entries of their ICC particles
+            self.assertIsNone(icc.get_charge_history())
+            self.system.integrator.run(1, recalc_forces=True)
+            self.assertGreater(icc.last_iterations(), 1)
+            self.system.integrator.run(1)
+            self.assertEqual(icc.last_iterations(), 1)
+            self.assertEqual(icc.get_charge_history()["n_entries"], 2)
+            self.system.integrator.run(1)
+        finally:
+            self.system.cell_system.node_grid = node_grid
+        scale = np.max(np.abs(q_ref))
+        np.testing.assert_allclose(self.sites.q, q_ref, atol=1e-2 * scale)
 
 
 if __name__ == "__main__":
