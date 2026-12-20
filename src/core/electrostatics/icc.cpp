@@ -129,10 +129,9 @@ struct ICCPairForceKernel {
   /** @brief All half-list neighbors of @p i (Verlet list loop). The i-side
    *  force is accumulated in a register and scattered once.
    */
-  void operator()(
-      std::size_t const i, int const n_neighbors,
-      Kokkos::View<int **, Kokkos::LayoutRight, Kokkos::HostSpace> const
-          &neighbors) const {
+  void operator()(std::size_t const i, int const n_neighbors,
+                  Kokkos::View<int **, Kokkos::LayoutRight,
+                               Kokkos::HostSpace> const &neighbors) const {
     auto const q_i = aosoa.charge(i);
     if (n_neighbors == 0 or q_i == 0.)
       return;
@@ -183,7 +182,8 @@ static void force_calc_icc(
   auto const coulomb_cut = system.coulomb.cutoff();
   ICCPairForceKernel const kernel{cell_structure.get_aosoa(),
                                   cell_structure.get_scatter_force(),
-                                  *system.box_geo, coulomb_cut * coulomb_cut,
+                                  *system.box_geo,
+                                  coulomb_cut * coulomb_cut,
                                   get_ptr(coulomb_kernel)
 #ifdef ESPRESSO_P3M
                                       ,
@@ -227,13 +227,12 @@ static void force_calc_icc(
   auto const pair_operator = [&kernel](int const i, int const j) {
     kernel(static_cast<std::size_t>(i), static_cast<std::size_t>(j));
   };
-  cell_structure.cell_list_loop(
-      [&](std::span<Cell *const> cells, BoxGeometry const &box) {
-        link_cell_kokkos(cells, box, criterion,
-                         cell_structure.get_id_to_index(),
-                         cell_structure.get_max_unique_particle_id(),
-                         pair_operator, pair_operator);
-      });
+  cell_structure.cell_list_loop([&](std::span<Cell *const> cells,
+                                    BoxGeometry const &box) {
+    link_cell_kokkos(cells, box, criterion, cell_structure.get_id_to_index(),
+                     cell_structure.get_max_unique_particle_id(), pair_operator,
+                     pair_operator);
+  });
   Kokkos::fence();
 }
 
@@ -302,10 +301,9 @@ void ICCStar::iteration() {
   }
   // A fixed number of iterations instead of the convergence test; with
   // extrapolation only in the calls that extrapolated.
-  auto const fixed = icc_cfg.iterations > 0 and
-                     (extrapolated or not icc_cfg.extrapolate);
-  auto const n_iterations =
-      fixed ? icc_cfg.iterations : icc_cfg.max_iterations;
+  auto const fixed =
+      icc_cfg.iterations > 0 and (extrapolated or not icc_cfg.extrapolate);
+  auto const n_iterations = fixed ? icc_cfg.iterations : icc_cfg.max_iterations;
 
   using execution_space = Kokkos::DefaultHostExecutionSpace;
   auto const &unique_particles = cell_structure.get_unique_particles();
@@ -466,9 +464,8 @@ void ICCStar::iteration() {
   if (icc_cfg.extrapolate) {
     // A call at a new time shifts the history; a repeated call at the same
     // time replaces the newest entry.
-    if (history.n_entries == 0 or
-        not steps_apart(sim_time, history.time_now, system.get_time_step(),
-                        0)) {
+    if (history.n_entries == 0 or not steps_apart(sim_time, history.time_now,
+                                                  system.get_time_step(), 0)) {
       std::swap(history.q_prev, history.q_now);
       history.time_prev = history.time_now;
       history.time_now = sim_time;
@@ -486,6 +483,12 @@ void ICCStar::iteration() {
   }
 
   system.on_particle_charge_change();
+  // The iterations replaced the particle forces by the electrostatic forces
+  // on the induced charges. A call outside of the force calculation (the
+  // start of an integration, energy calculations) must not leave them for
+  // the next time step; in the force calculation, the forces are computed
+  // next and the flag is cleared.
+  system.propagation->recalc_forces = true;
 }
 
 icc_history ICCStar::gather_history() const {

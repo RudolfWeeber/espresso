@@ -158,6 +158,25 @@ class TestICCExtrapolation(ut.TestCase):
                 # the first two steps converge instead of extrapolating
                 self.assertGreater(deviation, 1e-12)
 
+    def test_calls_outside_of_the_force_calculation_keep_the_forces(self):
+        """ICC runs at the start of every integration and in every energy
+        calculation; the forces it leaves on the particles are recomputed
+        before the next time step."""
+        self.icc()
+        self.system.non_bonded_inter[0, 0].wca.set_params(
+            epsilon=1., sigma=1.)
+        try:
+            pair = self.system.part.add(pos=[[5., 5., 7.], [5.9, 5., 7.]],
+                                        q=[0., 0.])
+            self.system.integrator.run(0, recalc_forces=True)
+            f_wca = np.copy(pair.f)
+            self.assertGreater(f_wca[1, 0], 100.)
+            self.system.analysis.energy()
+            self.system.integrator.run(0)
+            np.testing.assert_allclose(np.copy(pair.f), f_wca, atol=1e-6)
+        finally:
+            self.system.non_bonded_inter.reset()
+
 
 if __name__ == "__main__":
     ut.main()
