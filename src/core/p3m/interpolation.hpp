@@ -176,11 +176,7 @@ public:
    *
    * @param cao Interpolation order.
    */
-  void reset_for_zfill(int cao) {
-    m_cao = cao;
-    ca_frac_spillover.clear();
-    ca_fmp_spillover.clear();
-  }
+  void reset_for_zfill(int cao) { m_cao = cao; }
 };
 
 /**
