@@ -445,17 +445,15 @@ template <int cao> struct AssignChargeElc {
           }
         });
     Kokkos::fence();
-    int num_threads = execution_space().concurrency();
-    kokkos_parallel_range_for<execution_space>(
-        "ReduceInterpolatedChargesElc", std::size_t{0}, p3m.local_mesh.size,
-        [&p3m, num_threads](std::size_t const i) {
-          value_type acc{};
-          for (int tid = 0; tid < num_threads; ++tid) {
-            acc += p3m.rs_charge_density_kokkos(tid, i);
-          }
-          p3m.rs_charge_density.at(i) += acc;
-        });
-    Kokkos::fence();
+    // reduce plane by plane into the zeroed rs_charge_density and leave the
+    // replicas zeroed, as required by prepare_fft_mesh()
+    auto const plane = static_cast<std::size_t>(p3m.local_mesh.dim[1]) *
+                       static_cast<std::size_t>(p3m.local_mesh.dim[2]);
+    kokkos_reduce_and_zero_replicas<execution_space>(
+        std::span(p3m.rs_charge_density_kokkos.data(),
+                  p3m.rs_charge_density_kokkos.size()),
+        std::span(p3m.rs_charge_density.data(), p3m.local_mesh.size), plane,
+        true);
   }
 };
 } // namespace
