@@ -380,6 +380,44 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(macroscopic_accessors, FT, test_types) {
 #endif
 }
 
+/*
+ * The GPU interpolation kernels access the nodes floor(x - 0.5) + gl and
+ * floor(x - 0.5) + gl + 1 of the block-local coordinate x along each axis.
+ * The particle coupling accepts positions x < n + 0.5 in double precision.
+ * In single precision, such a position can round to n + 0.5, and the kernels
+ * then access a node beyond the ghost layer (out-of-bounds atomicAdd).
+ */
+BOOST_AUTO_TEST_CASE_TEMPLATE(interpolation_positions_in_halo, FT, test_types) {
+  auto constexpr gl = 1u;
+  for (auto const n : {4, 32, 240, 300, 1000}) {
+    auto const lower = Utils::Vector3d{{-0.5, 0., 0.5}} * n;
+    auto const upper = lower + Utils::Vector3d::broadcast(n);
+    auto const n_max = n + 2 * static_cast<int>(gl) - 1; // last node index
+    std::vector<Utils::Vector3d> pos;
+    for (auto const eps : {1e-3, 1e-5, 1e-6, 1e-7, 1e-9, 1e-12, 0.}) {
+      // just inside the upper halo face, in double precision
+      auto const local = std::nextafter(n + 0.5 - eps, 0.);
+      pos.emplace_back(lower + Utils::Vector3d{{local, local, local}});
+      // the lower halo face
+      pos.emplace_back(lower + Utils::Vector3d::broadcast(-0.5 + eps));
+    }
+    auto const res =
+        walberla::detail::to_block_local_positions<FT>(pos, lower, upper, gl);
+    BOOST_REQUIRE_EQUAL(res.size(), 3ul * pos.size());
+    for (std::size_t i = 0ul; i < res.size(); ++i) {
+      auto const x = res[i];
+      auto const ref = pos[i / 3ul][i % 3ul] - lower[i % 3ul];
+      auto const corner = static_cast<int>(std::floor(x - FT(0.5))) + int(gl);
+      BOOST_TEST_INFO("n = " << n << ", x = " << ref);
+      BOOST_CHECK_GE(corner, 0);
+      BOOST_CHECK_LE(corner + 1, n_max);
+      // the conversion moves a position by at most one ulp of FT
+      BOOST_CHECK_LE(std::abs(static_cast<double>(x) - ref),
+                     2. * std::numeric_limits<FT>::epsilon() * (n + 1.));
+    }
+  }
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 int main(int argc, char **argv) {

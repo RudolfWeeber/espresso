@@ -30,6 +30,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
+#include <concepts>
 #include <cstddef>
 #include <iostream>
 #include <iterator>
@@ -63,6 +65,61 @@ void interpolate_bspline_at_pos(Utils::Vector3d const &pos, auto const &&f) {
       pos, f, Utils::Vector3d::broadcast(1.), // grid spacing
       Utils::Vector3d::broadcast(.5));        // offset
 }
+
+namespace detail {
+/**
+ * @brief Convert positions to the block-local coordinates of the GPU
+ * interpolation kernels.
+ *
+ * Along each axis, the kernels access the nodes <tt>floor(x - 0.5) + gl</tt>
+ * and <tt>floor(x - 0.5) + gl + 1</tt> of the field with ghost layers, where
+ * @c x is the block-local coordinate and @c gl the number of ghost layers.
+ * All accesses stay inside the field if <tt>x < n + gl - 0.5</tt>,
+ * with @c n the number of nodes of the block.
+ * The particle coupling only passes positions up to half a cell beyond
+ * the block, i.e. <tt>x < n + 0.5</tt>. A position just below that bound
+ * can round onto it, in the conversion to single precision (300.49999
+ * becomes 300.5f) or in the conversion from MD units.
+ * The kernel would then access a node beyond the ghost layer with a zero
+ * interpolation weight, which is an out-of-bounds access.
+ * Such positions are moved to the largest representable value below the
+ * bound, which changes them by at most one unit in the last place.
+ * The lower bound <tt>0.5 - gl</tt> needs no such treatment, because it is
+ * representable and rounding cannot cross it.
+ *
+ * @param pos                 Positions in LB units
+ * @param block_lower_corner  Lower corner of the block in LB units
+ * @param block_upper_corner  Upper corner of the block in LB units
+ * @param ghost_layers        Number of ghost layers of the fields
+ * @return Flattened block-local coordinates
+ */
+template <std::floating_point FloatType>
+std::vector<FloatType>
+to_block_local_positions(std::vector<Utils::Vector3d> const &pos,
+                         Utils::Vector3d const &block_lower_corner,
+                         Utils::Vector3d const &block_upper_corner,
+                         unsigned int ghost_layers) {
+  std::array<FloatType, 3> upper_bound;
+  for (std::size_t i : {0ul, 1ul, 2ul}) {
+    auto const n_nodes = block_upper_corner[i] - block_lower_corner[i];
+    upper_bound[i] =
+        static_cast<FloatType>(n_nodes + static_cast<double>(ghost_layers)) -
+        FloatType(0.5);
+  }
+  std::vector<FloatType> res;
+  res.reserve(3ul * pos.size());
+  for (auto const &vec : pos) {
+    for (std::size_t i : {0ul, 1ul, 2ul}) {
+      auto x = static_cast<FloatType>(vec[i] - block_lower_corner[i]);
+      if (x >= upper_bound[i]) {
+        x = std::nextafter(upper_bound[i], FloatType(0));
+      }
+      res.emplace_back(x);
+    }
+  }
+  return res;
+}
+} // namespace detail
 
 template <typename FloatType, lbmpy::Arch Architecture>
 std::function<bool(Utils::Vector3d const &)>
@@ -100,17 +157,12 @@ void LBWalberlaImpl<FloatType, Architecture>::add_forces_at_pos(
     auto const &lattice = get_lattice();
     auto const &block = *(lattice.get_blocks()->begin());
     auto const origin = block.getAABB().min();
-    std::vector<FloatType> host_pos;
     std::vector<FloatType> host_force;
-    host_pos.reserve(3ul * pos.size());
     host_force.reserve(3ul * forces.size());
     assert(lattice.get_blocks()->getNumberOfBlocks() == 1u);
-    for (auto const &vec : pos) {
-#pragma unroll
-      for (std::size_t i : {0ul, 1ul, 2ul}) {
-        host_pos.emplace_back(static_cast<FloatType>(vec[i] - origin[i]));
-      }
-    }
+    auto const host_pos = detail::to_block_local_positions<FloatType>(
+        pos, to_vector3d(origin), to_vector3d(block.getAABB().max()),
+        lattice.get_ghost_layers());
     for (auto const &vec : forces) {
 #pragma unroll
       for (std::size_t i : {0ul, 1ul, 2ul}) {
@@ -242,15 +294,10 @@ LBWalberlaImpl<FloatType, Architecture>::get_velocities_at_pos(
     auto const &lattice = get_lattice();
     auto const &block = *(lattice.get_blocks()->begin());
     auto const origin = block.getAABB().min();
-    std::vector<FloatType> host_pos;
-    host_pos.reserve(3ul * pos.size());
     assert(lattice.get_blocks()->getNumberOfBlocks() == 1u);
-    for (auto const &vec : pos) {
-#pragma unroll
-      for (std::size_t i : {0ul, 1ul, 2ul}) {
-        host_pos.emplace_back(static_cast<FloatType>(vec[i] - origin[i]));
-      }
-    }
+    auto const host_pos = detail::to_block_local_positions<FloatType>(
+        pos, to_vector3d(origin), to_vector3d(block.getAABB().max()),
+        lattice.get_ghost_layers());
     auto const gl = lattice.get_ghost_layers();
     auto field =
         block.template uncheckedFastGetData<VectorField>(m_velocity_field_id);
@@ -289,15 +336,10 @@ LBWalberlaImpl<FloatType, Architecture>::get_densities_at_pos(
     auto const &lattice = get_lattice();
     auto const &block = *(lattice.get_blocks()->begin());
     auto const origin = block.getAABB().min();
-    std::vector<FloatType> host_pos;
-    host_pos.reserve(3ul * pos.size());
     assert(lattice.get_blocks()->getNumberOfBlocks() == 1u);
-    for (auto const &vec : pos) {
-#pragma unroll
-      for (std::size_t i : {0ul, 1ul, 2ul}) {
-        host_pos.emplace_back(static_cast<FloatType>(vec[i] - origin[i]));
-      }
-    }
+    auto const host_pos = detail::to_block_local_positions<FloatType>(
+        pos, to_vector3d(origin), to_vector3d(block.getAABB().max()),
+        lattice.get_ghost_layers());
     auto const gl = lattice.get_ghost_layers();
     auto field = block.template uncheckedFastGetData<PdfField>(m_pdf_field_id);
     auto res =

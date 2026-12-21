@@ -725,6 +725,40 @@ class LBTest:
             self.system.integrator.run(1)
             self.assertTrue(p.f[0] != 0.0)
 
+    def test_viscous_coupling_halo_rounding(self):
+        """
+        Couple particles whose periodic images lie just below the upper
+        face of the LB halo, which is half a cell beyond the local domain.
+        These positions used to round onto the face in the GPU kernels
+        (in the conversion to single precision, and in a single-precision
+        ``floorf`` in the double-precision kernel), which then spread the
+        force onto a node beyond the ghost layer. That out-of-bounds access
+        is only reliably detected by ``compute-sanitizer``, but the force
+        balance must hold regardless.
+        """
+        system = self.system
+        lbf = self.lb_class(**self.params, **self.lb_params)
+        system.lb = lbf
+        system.thermostat.set_lb(LB_fluid=lbf, seed=3, gamma=self.gamma)
+        agrid = self.params["agrid"]
+        # below the half ulp of single precision at the face, in LB units
+        delta = 1e-7 * agrid
+        coords = [0.5 * agrid - delta,
+                  system.box_l[0] / 2. + 0.5 * agrid - delta]
+        lbf[:, :, :].velocity = np.random.random((*lbf.shape, 3))
+        # particles at rest do not move in the first time step
+        partcls = system.part.add(
+            pos=list(itertools.product(coords, repeat=3)))
+        system.integrator.run(1)
+        np.testing.assert_array_equal(
+            np.copy(partcls.pos), list(itertools.product(coords, repeat=3)))
+        particle_force = np.sum(np.copy(partcls.f), axis=0)
+        fluid_force = np.copy(
+            np.sum(lbf[:, :, :].last_applied_force, axis=(0, 1, 2)))
+        self.assertGreater(np.linalg.norm(particle_force), 0.)
+        np.testing.assert_allclose(
+            particle_force, -fluid_force, rtol=self.rtol)
+
     @utx.skipIfMissingFeatures("VIRTUAL_SITES_INERTIALESS_TRACERS")
     def test_tracers_coupling_rounding(self):
         import espressomd.propagation
