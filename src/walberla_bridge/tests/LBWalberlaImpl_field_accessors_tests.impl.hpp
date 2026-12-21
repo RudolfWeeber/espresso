@@ -380,6 +380,44 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(macroscopic_accessors, FT, test_types) {
 #endif
 }
 
+#if defined(__CUDACC__) and defined(ESPRESSO_TEST_BUILD_FOR_GPU)
+/*
+ * Spread a force from a position just below a cell centre with the GPU
+ * kernel. The interpolation weights must be computed in the precision
+ * of the field: the double-precision kernel used to round the position
+ * to single precision, which moved the force to the wrong pair of nodes.
+ */
+BOOST_AUTO_TEST_CASE_TEMPLATE(gpu_force_interpolation_weights, FT, test_types) {
+  auto const grid_dim = Utils::Vector3i::broadcast(24);
+  auto const lattice =
+      std::make_shared<::LatticeWalberla>(grid_dim, mpi_shape, mpi_shape, 1u);
+  auto lb = LBWalberlaImplTest<FT, lbmpy::Arch::GPU>(lattice, FT(1.5), FT(0.9));
+  // the single-precision rounding of x - 0.5 = 15.9999997 is 16
+  auto constexpr eps = 3e-7;
+  auto const x = 16.5 - eps;
+  auto const force = Utils::Vector3d{{1., -2., 3.}};
+  lb.add_forces_at_pos({Utils::Vector3d::broadcast(x)}, {force});
+  // weights along each axis: node 15 gets eps, node 16 gets 1 - eps
+  auto const weight = [=](int i) {
+    return (i == 15) ? eps : ((i == 16) ? 1. - eps : 0.);
+  };
+  // a single-precision position can only resolve eps to about 1e-6
+  auto const tol = std::is_same_v<FT, float> ? 1e-5 : 1e-12;
+  for (int i = 14; i < 18; ++i) {
+    for (int j = 14; j < 18; ++j) {
+      for (int k = 14; k < 18; ++k) {
+        auto const node = Utils::Vector3i{{i, j, k}};
+        auto const res = lb.get_node_force_to_be_applied(node);
+        BOOST_REQUIRE(res);
+        auto const ref = force * weight(i) * weight(j) * weight(k);
+        BOOST_TEST_INFO("node " << node << ": " << *res << " != " << ref);
+        BOOST_CHECK_SMALL((*res - ref).norm(), tol);
+      }
+    }
+  }
+}
+#endif
+
 /*
  * The GPU interpolation kernels access the nodes floor(x - 0.5) + gl and
  * floor(x - 0.5) + gl + 1 of the block-local coordinate x along each axis.
