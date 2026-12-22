@@ -317,6 +317,18 @@ python_test(FILE lb_planar_couette.py MAX_NUM_PROC 2)
 python_test(FILE nsquare.py MAX_NUM_PROC 4)
 python_test(FILE virtual_sites_relative.py MAX_NUM_PROC 2)
 python_test(FILE virtual_sites_relative_pbc.py MAX_NUM_PROC 2)
+python_test(FILE virtual_sites_relative_back_transfer.py MAX_NUM_PROC 1
+            NUM_THREADS 1 SUFFIX 1_core_1_threads)
+python_test(FILE virtual_sites_relative_back_transfer.py MAX_NUM_PROC 1
+            NUM_THREADS 2 SUFFIX 1_core_2_threads)
+python_test(FILE virtual_sites_relative_back_transfer.py MAX_NUM_PROC 1
+            NUM_THREADS 4 SUFFIX 1_core_4_threads)
+python_test(FILE virtual_sites_relative_back_transfer.py MAX_NUM_PROC 1
+            NUM_THREADS 8 SUFFIX 1_core_8_threads)
+python_test(FILE virtual_sites_relative_back_transfer.py MAX_NUM_PROC 2
+            NUM_THREADS 2 SUFFIX 2_cores_2_threads)
+python_test(FILE virtual_sites_relative_back_transfer.py MAX_NUM_PROC 4
+            NUM_THREADS 2 SUFFIX 4_cores_2_threads)
 python_test(FILE virtual_sites_tracers.py MAX_NUM_PROC 2 DEPENDENCIES
             virtual_sites_tracers_common.py)
 python_test(FILE virtual_sites_tracers_gpu.py MAX_NUM_PROC 2 GPU_SLOTS 1

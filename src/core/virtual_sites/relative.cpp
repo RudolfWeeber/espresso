@@ -26,6 +26,7 @@
 #include "PropagationMode.hpp"
 #include "cell_system/CellStructure.hpp"
 #include "cell_system/for_each_particle.hpp"
+#include "cell_system/particle_enumeration.hpp"
 #include "cells.hpp"
 #include "errorhandling.hpp"
 #include "lees_edwards/lees_edwards.hpp"
@@ -36,7 +37,11 @@
 #include <utils/math/tensor_product.hpp>
 #include <utils/quaternion.hpp>
 
+#include <Kokkos_Core.hpp>
+
 #include <cassert>
+#include <cstddef>
+#include <memory>
 
 /**
  * @brief Vector pointing from the real particle to the virtual site.
@@ -166,6 +171,126 @@ void vs_relative_update_particles(CellStructure &cell_structure,
   }
 }
 
+/**
+ * @brief Add the force and torque of a virtual site to its reference particle.
+ */
+static void back_transfer(Particle &p_ref, Particle const &p) {
+  if (is_vs_relative_trans(p)) {
+    p_ref.force() += p.force();
+    p_ref.torque() += vector_product(connection_vector(p_ref, p), p.force());
+  }
+
+  if (is_vs_rot(p)) {
+    p_ref.torque() += p.torque();
+  }
+}
+
+/**
+ * @brief Back-transfer on one thread: loop over the local particles.
+ */
+static void back_transfer_serial(CellStructure &cell_structure) {
+  cell_structure.for_each_local_particle(
+      [&](Particle &p) {
+        if (not is_vs(p)) {
+          return;
+        }
+        if (auto *p_ref_ptr = get_reference_particle(cell_structure, p)) {
+          back_transfer(*p_ref_ptr, p);
+        }
+      },
+      /* parallel */ false);
+}
+
+namespace {
+/** @brief Reference particle of a virtual site and what it passes on. */
+struct SiteReference {
+  Particle *p_ref;
+  bool trans;
+  bool rot;
+};
+
+/** @brief Force and torque that a virtual site passes to its reference. */
+struct SiteContribution {
+  Utils::Vector3d force;
+  Utils::Vector3d lever_torque;
+  Utils::Vector3d torque;
+};
+} // namespace
+
+/**
+ * @brief Back-transfer on several threads.
+ *
+ * A parallel loop over the local particles computes the contribution of
+ * each virtual site. It only reads particle data. A serial loop then adds
+ * the contributions to the reference particles in the order of
+ * @ref back_transfer_serial, with the same floating-point operations.
+ * The result is therefore the same for any number of threads.
+ *
+ * Virtual sites must not be reference particles of other virtual sites.
+ * For such chains, the serial loop may pass on the force of a site that it
+ * has already moved to the intermediate site; this loop does not.
+ */
+static void back_transfer_parallel(CellStructure &cell_structure) {
+  auto const n_local = cell_structure.count_local_particles();
+  // stored separately, so that the serial loop reads little memory
+  auto const references =
+      std::make_unique_for_overwrite<SiteReference[]>(n_local);
+  auto const contributions =
+      std::make_unique_for_overwrite<SiteContribution[]>(n_local);
+  int n_errors = 0;
+  enumerate_local_particles(cell_structure, [&](std::size_t i, Particle &p) {
+    auto &r = references[i];
+    auto &c = contributions[i];
+    r.p_ref = nullptr;
+    if (not is_vs(p)) {
+      return;
+    }
+    auto const ref_id = p.vs_relative().to_particle_id;
+    auto *const p_ref_ptr =
+        (ref_id < 0) ? nullptr : cell_structure.get_local_particle(ref_id);
+    if (p_ref_ptr == nullptr) {
+      Kokkos::atomic_add(&n_errors, 1);
+      return;
+    }
+    r.p_ref = p_ref_ptr;
+    r.trans = is_vs_relative_trans(p);
+    r.rot = is_vs_rot(p);
+    if (r.trans) {
+      c.force = p.force();
+      c.lever_torque =
+          vector_product(connection_vector(*p_ref_ptr, p), p.force());
+    }
+    if (r.rot) {
+      c.torque = p.torque();
+    }
+  });
+  Kokkos::fence();
+
+  if (n_errors != 0) {
+    // report the errors like the serial code does, one per site
+    for (auto const &p : cell_structure.local_particles()) {
+      if (is_vs(p)) {
+        get_reference_particle(cell_structure, p);
+      }
+    }
+  }
+
+  for (std::size_t i = 0u; i < n_local; ++i) {
+    auto const &r = references[i];
+    if (r.p_ref == nullptr) {
+      continue;
+    }
+    auto const &c = contributions[i];
+    if (r.trans) {
+      r.p_ref->force() += c.force;
+      r.p_ref->torque() += c.lever_torque;
+    }
+    if (r.rot) {
+      r.p_ref->torque() += c.torque;
+    }
+  }
+}
+
 // Distribute forces that have accumulated on virtual particles to the
 // associated real particles
 void vs_relative_back_transfer_forces_and_torques(
@@ -173,27 +298,11 @@ void vs_relative_back_transfer_forces_and_torques(
   cell_structure.ghosts_reduce_forces();
   cell_structure.ghosts_reset_forces();
 
-  // Iterate over all the particles in the local cells
-  cell_structure.for_each_local_particle(
-      [&](Particle &p) {
-        if (!is_vs(p))
-          return;
-
-        auto *p_ref_ptr = get_reference_particle(cell_structure, p);
-        assert(p_ref_ptr != nullptr);
-
-        auto &p_ref = *p_ref_ptr;
-        if (is_vs_relative_trans(p)) {
-          p_ref.force() += p.force();
-          p_ref.torque() +=
-              vector_product(connection_vector(p_ref, p), p.force());
-        }
-
-        if (is_vs_rot(p)) {
-          p_ref.torque() += p.torque();
-        }
-      },
-      /* parallel */ false);
+  if (Kokkos::num_threads() == 1) {
+    back_transfer_serial(cell_structure);
+  } else {
+    back_transfer_parallel(cell_structure);
+  }
 }
 
 // Rigid body contribution to scalar pressure and pressure tensor
