@@ -41,7 +41,7 @@
 
 #include <cassert>
 #include <cstddef>
-#include <memory>
+#include <vector>
 
 /**
  * @brief Vector pointing from the real particle to the virtual site.
@@ -215,6 +215,18 @@ struct SiteContribution {
   Utils::Vector3d lever_torque;
   Utils::Vector3d torque;
 };
+
+/**
+ * @brief Scratch buffers of the parallel back-transfer.
+ *
+ * They are kept between calls: allocating and first touching them on
+ * every time step costs as much as the parallel loop saves.
+ */
+struct BackTransferBuffers {
+  std::vector<SiteReference> references;
+  std::vector<SiteContribution> contributions;
+};
+BackTransferBuffers back_transfer_buffers;
 } // namespace
 
 /**
@@ -233,10 +245,12 @@ struct SiteContribution {
 static void back_transfer_parallel(CellStructure &cell_structure) {
   auto const n_local = cell_structure.count_local_particles();
   // stored separately, so that the serial loop reads little memory
-  auto const references =
-      std::make_unique_for_overwrite<SiteReference[]>(n_local);
-  auto const contributions =
-      std::make_unique_for_overwrite<SiteContribution[]>(n_local);
+  auto &references = back_transfer_buffers.references;
+  auto &contributions = back_transfer_buffers.contributions;
+  if (references.size() < n_local) {
+    references.resize(n_local);
+    contributions.resize(n_local);
+  }
   int n_errors = 0;
   enumerate_local_particles(cell_structure, [&](std::size_t i, Particle &p) {
     auto &r = references[i];
