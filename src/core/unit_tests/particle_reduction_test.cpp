@@ -102,4 +102,23 @@ BOOST_AUTO_TEST_CASE(test_reduce_over_local_particles) {
   BOOST_CHECK_EQUAL(res, ref);
 }
 
+BOOST_AUTO_TEST_CASE(test_reduce_over_local_particles_mutable) {
+  auto &system = System::get_system();
+  auto &cell_structure = *system.cell_structure;
+  auto *const p = cell_structure.get_local_particle(0);
+  assert(p);
+  p->force() = Utils::Vector3d{1., 2., 3.};
+
+  // the kernel may write to the particle it visits
+  auto const kernel = [](Utils::Vector3d &acc, Particle &p) {
+    p.force() += Utils::Vector3d{0.5, 0.5, 0.5};
+    acc -= p.force();
+  };
+  auto const res = reduce_over_local_particles_mutable<Utils::Vector3d>(
+      cell_structure, kernel, reduce_op);
+  BOOST_CHECK_EQUAL(p->force(), (Utils::Vector3d{1.5, 2.5, 3.5}));
+  BOOST_CHECK_EQUAL(res, (Utils::Vector3d{-1.5, -2.5, -3.5}));
+  p->force() = Utils::Vector3d{};
+}
+
 BOOST_AUTO_TEST_SUITE_END()

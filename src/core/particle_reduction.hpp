@@ -27,6 +27,8 @@
 #include <Kokkos_Core.hpp>
 
 #include <concepts>
+#include <cstddef>
+#include <type_traits>
 #include <utility>
 
 namespace Reduction {
@@ -69,32 +71,24 @@ make_kokkos_reducer(Kernel k, Reduction reduce_op) {
 
 } // namespace Reduction
 
-/** @brief Run a reduction over all particles.
- *
- * @param cs  cell structure to iterate over
- * @param add_partial function that accumulates a result from a single particle
- * @param reduce_op function that joins two reduction results
- *
- * both functions have to implement the same reduction.
+namespace Reduction::detail {
+/** @brief Kokkos reduction over the local particles, see
+ *  @ref reduce_over_local_particles.
+ *  @tparam ParticleRef @c Particle& or @c Particle const&
  */
-template <typename ResultType>
-ResultType reduce_over_local_particles(
-    CellStructure const &cs,
-    std::invocable<ResultType &, Particle const &> auto add_partial,
-    [[maybe_unused]] std::invocable<ResultType &, ResultType const &> auto
-        reduce_op) {
-
-  static_assert(std::is_invocable_r_v<void, decltype(add_partial), ResultType &,
-                                      Particle const &>);
-  static_assert(std::is_invocable_r_v<void, decltype(reduce_op), ResultType &,
-                                      ResultType const &>);
+template <typename ResultType, typename ParticleRef>
+ResultType reduce_over_local_particles(CellStructure const &cs,
+                                       auto add_partial, auto reduce_op) {
   ResultType result{};
 
   auto const &cells = cs.decomposition().local_cells();
+  if (cells.empty()) {
+    return result;
+  }
   if (cells.size() > 1) { // parallel loop over cells
-    auto reducer = Reduction::make_kokkos_reducer<ResultType>(
+    auto reducer = make_kokkos_reducer<ResultType>(
         [&cells, add_partial](std::size_t const c_index, ResultType &res) {
-          for (auto const &p : cells[c_index]->particles()) {
+          for (ParticleRef p : cells[c_index]->particles()) {
             add_partial(res, p);
           }
         },
@@ -107,10 +101,11 @@ ResultType reduce_over_local_particles(
     return result;
   }
   // single cell case
-  auto const &particles = cells.front()->particles();
-  auto reducer = Reduction::make_kokkos_reducer<ResultType>(
+  auto &particles = cells.front()->particles();
+  auto reducer = make_kokkos_reducer<ResultType>(
       [&particles, add_partial](std::size_t const p_index, ResultType &res) {
-        add_partial(res, std::as_const(*(particles.begin() + p_index)));
+        ParticleRef p = *(particles.begin() + p_index);
+        add_partial(res, p);
       },
       reduce_op);
   Kokkos::parallel_reduce( // loop over particles
@@ -119,4 +114,52 @@ ResultType reduce_over_local_particles(
                                                              particles.size()),
       reducer, result);
   return result;
+}
+} // namespace Reduction::detail
+
+/** @brief Run a reduction over all particles.
+ *
+ * @param cs  cell structure to iterate over
+ * @param add_partial function that accumulates a result from a single particle
+ * @param reduce_op function that joins two reduction results
+ *
+ * both functions have to implement the same reduction.
+ */
+template <typename ResultType>
+ResultType reduce_over_local_particles(
+    CellStructure const &cs,
+    std::invocable<ResultType &, Particle const &> auto add_partial,
+    std::invocable<ResultType &, ResultType const &> auto reduce_op) {
+  static_assert(std::is_invocable_r_v<void, decltype(add_partial), ResultType &,
+                                      Particle const &>);
+  static_assert(std::is_invocable_r_v<void, decltype(reduce_op), ResultType &,
+                                      ResultType const &>);
+  return Reduction::detail::reduce_over_local_particles<ResultType,
+                                                        Particle const &>(
+      cs, std::move(add_partial), std::move(reduce_op));
+}
+
+/** @brief Run a reduction over all particles that may modify them.
+ *
+ * Like @ref reduce_over_local_particles, but @p add_partial gets a
+ * mutable reference to the particle. Each particle is visited by exactly
+ * one thread, so @p add_partial may write to the particle it visits, but
+ * to no other particle.
+ *
+ * @param cs  cell structure to iterate over
+ * @param add_partial function that accumulates a result from a single
+ *                    particle and may modify that particle
+ * @param reduce_op function that joins two reduction results
+ */
+template <typename ResultType>
+ResultType reduce_over_local_particles_mutable(
+    CellStructure const &cs,
+    std::invocable<ResultType &, Particle &> auto add_partial,
+    std::invocable<ResultType &, ResultType const &> auto reduce_op) {
+  static_assert(std::is_invocable_r_v<void, decltype(add_partial), ResultType &,
+                                      Particle &>);
+  static_assert(std::is_invocable_r_v<void, decltype(reduce_op), ResultType &,
+                                      ResultType const &>);
+  return Reduction::detail::reduce_over_local_particles<ResultType, Particle &>(
+      cs, std::move(add_partial), std::move(reduce_op));
 }
