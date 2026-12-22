@@ -50,8 +50,8 @@ public:
   void add_energy(const Particle &p, const Utils::Vector3d &folded_pos,
                   double time, Observable_stat &energy) const override;
 
-  ParticleForce force(const Particle &p, const Utils::Vector3d &folded_pos,
-                      double time) override;
+  void add_forces(CellStructure const &cell_structure,
+                  BoxGeometry const &box_geo, double time) override;
 
   bool fits_in_box(Utils::Vector3d const &) const override { return true; }
 
@@ -71,11 +71,6 @@ public:
 
   Shapes::Shape const &shape() const { return *m_shape; }
 
-  void reset_force() override {
-    m_local_force = Utils::Vector3d{0, 0, 0};
-    m_outer_normal_force = 0.0;
-  }
-
   void on_local_geometry_change() override {
     m_shape->on_local_geometry_change();
   }
@@ -89,7 +84,9 @@ public:
 
   void set_type(int type);
 
+  /** @brief Force of all particles on the constraint (collective). */
   Utils::Vector3d total_force() const;
+  /** @brief Normal force of all particles on the constraint (collective). */
   double total_normal_force() const;
   void bind_system(std::shared_ptr<System::System const> const &system) {
     m_system = system;
@@ -100,7 +97,9 @@ private:
   std::shared_ptr<Shapes::Shape> m_shape;
   bool m_penetrable;
   bool m_only_positive;
+  /** @brief Force of the local particles on the constraint. */
   Utils::Vector3d m_local_force;
+  /** @brief Normal force of the local particles on the constraint. */
   double m_outer_normal_force;
   std::weak_ptr<System::System const> m_system;
 

@@ -251,6 +251,8 @@ python_test(FILE constraint_homogeneous_magnetic_field.py MAX_NUM_PROC 4)
 python_test(FILE cutoffs.py MAX_NUM_PROC 4)
 python_test(FILE cutoffs.py MAX_NUM_PROC 1 SUFFIX 1_core)
 python_test(FILE constraint_shape_based.py MAX_NUM_PROC 2)
+# the children run with 1 to 8 OpenMP threads
+python_test(FILE constraint_thread_invariance.py NO_MPI NUM_THREADS 8)
 python_test(FILE coulomb_cloud_wall.py MAX_NUM_PROC 4 GPU_SLOTS 3)
 python_test(FILE coulomb_tuning.py MAX_NUM_PROC 4 GPU_SLOTS 3 LABELS long)
 # the P3M skin tuning must take the same decisions on all ranks

@@ -21,7 +21,9 @@
 
 #include "BoxGeometry.hpp"
 #include "Observable_stat.hpp"
+#include "Particle.hpp"
 #include "bonded_interactions/bonded_interaction_data.hpp"
+#include "cell_system/CellStructure.hpp"
 #include "communication.hpp"
 #include "config/config.hpp"
 #include "dpd.hpp"
@@ -29,6 +31,7 @@
 #include "errorhandling.hpp"
 #include "forces_inline.hpp"
 #include "nonbonded_interactions/nonbonded_interaction_data.hpp"
+#include "particle_reduction.hpp"
 #include "system/System.hpp"
 #include "thermostat.hpp"
 
@@ -164,21 +167,47 @@ double ShapeBasedConstraint::min_dist(BoxGeometry const &box_geo,
   return global_mindist;
 }
 
-ParticleForce ShapeBasedConstraint::force(Particle const &p,
-                                          Utils::Vector3d const &folded_pos,
-                                          double) {
-  ParticleForce pf{};
-  auto const &ia_params = get_ia_param(p.type());
+namespace {
+/** @brief Force of the particles on a shape-based constraint. */
+struct Reaction {
+  Utils::Vector3d force{};
+  double normal_force{};
+};
+} // namespace
 
-  if (is_active(ia_params)) {
+void ShapeBasedConstraint::add_forces(CellStructure const &cell_structure,
+                                      BoxGeometry const &box_geo, double) {
+  // Look the system state up once, not per particle. Locking the weak
+  // pointer changes a reference count that all threads share.
+  auto const system = m_system.lock();
+  auto const &nonbonded_ias = *system->nonbonded_ias;
+#ifdef ESPRESSO_THOLE
+  auto const &bonded_ias = *system->bonded_ias;
+  auto const coulomb_kernel = system->coulomb.pair_force_kernel();
+#endif
+#ifdef ESPRESSO_DPD
+  auto const &thermostat = *system->thermostat;
+  auto const dpd_active = (thermostat.thermo_switch & THERMO_DPD) != 0;
+#else
+  auto constexpr dpd_active = false;
+#endif
+
+  // Add the force on one particle to it, and the opposite force to the
+  // reaction. Writes to the visited particle only.
+  auto const kernel = [&](Reaction &reaction, Particle &p) {
+    auto const &ia_params =
+        nonbonded_ias.get_ia_param(p.type(), part_rep.type());
+    if (not is_active(ia_params)) {
+      return;
+    }
+    auto const folded_pos = box_geo.folded_position(p.pos());
     double dist = 0.;
     Utils::Vector3d dist_vec;
     if (not calculate_dist(*m_shape, p, folded_pos, dist, dist_vec)) {
-      return pf;
+      return;
     }
-    auto &system = *m_system.lock();
-    auto const coulomb_kernel = system.coulomb.pair_force_kernel();
 
+    ParticleForce pf{};
 #ifdef ESPRESSO_DPD
     Utils::Vector3d dpd_force{};
 #endif
@@ -189,18 +218,17 @@ ParticleForce ShapeBasedConstraint::force(Particle const &p,
       pf.f = calc_central_radial_force(ia_params, dist_vec, dist);
 #ifdef ESPRESSO_THOLE
       pf.f += thole_pair_force(p, part_rep, ia_params, dist_vec, dist,
-                               *system.bonded_ias, get_ptr(coulomb_kernel));
+                               bonded_ias, get_ptr(coulomb_kernel));
 #endif
       pf += calc_non_central_force(p, part_rep, ia_params, dist_vec, dist);
 
 #ifdef ESPRESSO_DPD
-      if (system.thermostat->thermo_switch & THERMO_DPD) {
-        dpd_force = dpd_pair_force(p.pos(), p.v(), p.id(), part_rep.pos(),
-                                   part_rep.v(), part_rep.id(),
-                                   *system.thermostat->dpd, *system.box_geo,
-                                   ia_params, dist_vec, dist, dist * dist);
+      if (dpd_active) {
+        dpd_force = dpd_pair_force(
+            p.pos(), p.v(), p.id(), part_rep.pos(), part_rep.v(), part_rep.id(),
+            *thermostat.dpd, box_geo, ia_params, dist_vec, dist, dist * dist);
         // Additional use of DPD here requires counter increase
-        system.thermostat->dpd->rng_increment();
+        thermostat.dpd->rng_increment();
       }
 #endif
     } else if (m_penetrable && (dist <= 0)) {
@@ -208,18 +236,18 @@ ParticleForce ShapeBasedConstraint::force(Particle const &p,
         pf.f = calc_central_radial_force(ia_params, dist_vec, -dist);
 #ifdef ESPRESSO_THOLE
         pf.f += thole_pair_force(p, part_rep, ia_params, dist_vec, -dist,
-                                 *system.bonded_ias, get_ptr(coulomb_kernel));
+                                 bonded_ias, get_ptr(coulomb_kernel));
 #endif
         pf += calc_non_central_force(p, part_rep, ia_params, dist_vec, -dist);
 
 #ifdef ESPRESSO_DPD
-        if (system.thermostat->thermo_switch & THERMO_DPD) {
-          dpd_force = dpd_pair_force(p.pos(), p.v(), p.id(), part_rep.pos(),
-                                     part_rep.v(), part_rep.id(),
-                                     *system.thermostat->dpd, *system.box_geo,
-                                     ia_params, dist_vec, dist, dist * dist);
+        if (dpd_active) {
+          dpd_force =
+              dpd_pair_force(p.pos(), p.v(), p.id(), part_rep.pos(),
+                             part_rep.v(), part_rep.id(), *thermostat.dpd,
+                             box_geo, ia_params, dist_vec, dist, dist * dist);
           // Additional use of DPD here requires counter increase
-          system.thermostat->dpd->rng_increment();
+          thermostat.dpd->rng_increment();
         }
 #endif
       }
@@ -228,16 +256,35 @@ ParticleForce ShapeBasedConstraint::force(Particle const &p,
                         << " dist " << dist;
     }
 
-#ifdef ESPRESSO_ROTATION
-    part_rep.torque() += calc_opposing_force(pf, dist_vec).torque;
-#endif
 #ifdef ESPRESSO_DPD
     pf.f += dpd_force;
 #endif
-    m_local_force -= pf.f;
-    m_outer_normal_force -= outer_normal_vec * pf.f;
+    p.force_and_torque() += pf;
+    reaction.force -= pf.f;
+    reaction.normal_force -= outer_normal_vec * pf.f;
+  };
+
+  Reaction reaction{};
+  if (dpd_active) {
+    // The DPD noise of a particle depends on a counter that each
+    // interacting particle increments: keep the serial particle order.
+    // Each shape-based constraint runs its own particle loop, so with
+    // several of them the counter sequence follows the constraint order
+    // first and the particle order second.
+    for (auto &p : cell_structure.local_particles()) {
+      kernel(reaction, p);
+    }
+  } else {
+    // Each particle is visited once, so the particle forces do not depend
+    // on the number of threads. The reaction is a sum over threads.
+    reaction = reduce_over_local_particles_mutable<Reaction>(
+        cell_structure, kernel, [](Reaction &acc, Reaction const &other) {
+          acc.force += other.force;
+          acc.normal_force += other.normal_force;
+        });
   }
-  return pf;
+  m_local_force = reaction.force;
+  m_outer_normal_force = reaction.normal_force;
 }
 
 void ShapeBasedConstraint::add_energy(const Particle &p,

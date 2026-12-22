@@ -27,7 +27,7 @@
 
 namespace Constraints {
 
-class HomogeneousMagneticField : public Constraint {
+class HomogeneousMagneticField : public FieldConstraint {
 public:
   HomogeneousMagneticField() : m_field({1., 0., 0.}) {}
 
@@ -39,7 +39,7 @@ public:
                   Observable_stat &energy) const override;
 
   ParticleForce force(const Particle &p, const Utils::Vector3d &,
-                      double) override;
+                      double) const override;
 
   bool fits_in_box(Utils::Vector3d const &) const override { return true; }
 

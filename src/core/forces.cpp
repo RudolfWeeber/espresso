@@ -580,7 +580,7 @@ void System::System::calculate_forces() {
   ESPRESSO_CALI_MARK_END("cabana_short_range");
 #endif
 
-  constraints->add_forces(particles, get_sim_time());
+  constraints->add_forces(*cell_structure, get_sim_time());
   oif_global->calculate_forces();
 
   // Must be done here. Forces need to be ghost-communicated

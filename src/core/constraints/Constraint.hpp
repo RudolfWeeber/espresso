@@ -24,6 +24,8 @@
 
 #include <utils/Vector.hpp>
 
+class BoxGeometry;
+class CellStructure;
 struct Particle;
 struct ParticleForce;
 
@@ -42,22 +44,21 @@ public:
                           double time, Observable_stat &energy) const = 0;
 
   /**
-   * @brief Calculate the force of the constraint on a particle.
+   * @brief Add the force of the constraint to all local particles.
    *
-   * @param[in] p The particle to calculate the force for.
-   * @param[in] folded_pos Folded position of the particle.
+   * Implementations may run the particle loop in parallel threads.
+   *
+   * @param[in] cell_structure Cell structure holding the local particles.
+   * @param[in] box_geo Box geometry, to fold the particle positions.
    * @param[in] time The time at which the force should be calculated.
-   * @return The force on the particle.
    */
-  virtual ParticleForce
-  force(const Particle &p, const Utils::Vector3d &folded_pos, double time) = 0;
+  virtual void add_forces(CellStructure const &cell_structure,
+                          BoxGeometry const &box_geo, double time) = 0;
 
   /**
    * @brief Check if constraints if compatible with box size.
    */
   virtual bool fits_in_box(Utils::Vector3d const &box) const = 0;
-
-  virtual void reset_force() {}
 
   /**
    * @brief Reload rank-local data after the local box or the box geometry
@@ -74,5 +75,32 @@ public:
   virtual void on_integration_start() {}
 
   virtual ~Constraint() = default;
+};
+
+/**
+ * @brief Constraint that acts on each particle like an external field.
+ *
+ * The force on a particle depends on that particle only, and the
+ * constraint records no reaction force. The particle loop runs in
+ * parallel threads.
+ */
+class FieldConstraint : public Constraint {
+public:
+  /**
+   * @brief Calculate the force of the constraint on a particle.
+   *
+   * Called concurrently from several threads.
+   *
+   * @param[in] p The particle to calculate the force for.
+   * @param[in] folded_pos Folded position of the particle.
+   * @param[in] time The time at which the force should be calculated.
+   * @return The force on the particle.
+   */
+  virtual ParticleForce force(Particle const &p,
+                              Utils::Vector3d const &folded_pos,
+                              double time) const = 0;
+
+  void add_forces(CellStructure const &cell_structure,
+                  BoxGeometry const &box_geo, double time) override;
 };
 } // namespace Constraints

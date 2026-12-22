@@ -21,7 +21,10 @@
 #include "BoxGeometry.hpp"
 #include "Constraint.hpp"
 #include "Observable_stat.hpp"
+#include "Particle.hpp"
 #include "ParticleRange.hpp"
+#include "cell_system/CellStructure.hpp"
+#include "cell_system/for_each_particle.hpp"
 #include "system/System.hpp"
 
 #include <cassert>
@@ -46,21 +49,22 @@ void Constraints::remove(std::shared_ptr<Constraint> const &constraint) {
   std::erase(m_constraints, constraint);
   system.on_constraint_change();
 }
-void Constraints::add_forces(ParticleRange &particles, double time) const {
+void FieldConstraint::add_forces(CellStructure const &cell_structure,
+                                 BoxGeometry const &box_geo, double time) {
+  // each thread writes only to the particles it visits
+  cell_structure.for_each_local_particle([&](Particle &p) {
+    p.force_and_torque() += force(p, box_geo.folded_position(p.pos()), time);
+  });
+}
+
+void Constraints::add_forces(CellStructure const &cell_structure,
+                             double time) const {
   if (m_constraints.empty())
     return;
 
-  reset_forces();
   auto const &box_geo = *get_system().box_geo;
-
-  for (auto &p : particles) {
-    auto const pos = box_geo.folded_position(p.pos());
-    ParticleForce force{};
-    for (auto const &constraint : *this) {
-      force += constraint->force(p, pos, time);
-    }
-
-    p.force_and_torque() += force;
+  for (auto const &constraint : *this) {
+    constraint->add_forces(cell_structure, box_geo, time);
   }
 }
 

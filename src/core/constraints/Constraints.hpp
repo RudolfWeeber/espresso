@@ -28,6 +28,7 @@
 #include <stdexcept>
 #include <vector>
 
+class CellStructure;
 class ParticleRange;
 class Observable_stat;
 
@@ -41,12 +42,6 @@ public:
   using const_iterator = container_type::const_iterator;
 
 private:
-  void reset_forces() const {
-    for (auto const &constraint : *this) {
-      constraint->reset_force();
-    }
-  }
-
   container_type m_constraints;
 
 public:
@@ -61,7 +56,8 @@ public:
   const_iterator begin() const { return m_constraints.begin(); }
   const_iterator end() const { return m_constraints.end(); }
 
-  void add_forces(ParticleRange &particles, double time) const;
+  /** @brief Add the forces of all constraints to the local particles. */
+  void add_forces(CellStructure const &cell_structure, double time) const;
 
   void add_energy(ParticleRange const &particles, double time,
                   Observable_stat &obs_energy) const;

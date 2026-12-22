@@ -28,7 +28,7 @@ namespace Constraints {
  * @brief Constraint interface for ExternalField::PotentialField.
  */
 template <typename Coupling, typename Field>
-class ExternalPotential : public Constraint {
+class ExternalPotential : public FieldConstraint {
   FieldCoupling::PotentialField<Coupling, Field> impl;
 
 public:
@@ -44,7 +44,7 @@ public:
   }
 
   ParticleForce force(const Particle &p, const Utils::Vector3d &folded_pos,
-                      double time) override {
+                      double time) const override {
     return impl.force(p, folded_pos, time);
   }
 

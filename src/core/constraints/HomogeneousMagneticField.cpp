@@ -28,7 +28,8 @@
 namespace Constraints {
 
 ParticleForce HomogeneousMagneticField::force(const Particle &p,
-                                              const Utils::Vector3d &, double) {
+                                              const Utils::Vector3d &,
+                                              double) const {
 #ifdef ESPRESSO_DIPOLES
   return {{}, vector_product(p.calc_dip(), m_field)};
 #else
