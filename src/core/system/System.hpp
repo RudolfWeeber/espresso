@@ -196,10 +196,6 @@ public:
   void calculate_long_range_fields();
 #endif
 
-#ifdef ESPRESSO_COLLISION_DETECTION
-  bool has_collision_detection_enabled() const;
-#endif
-
   /**
    * @brief Compute the short-range energy of a particle.
    *

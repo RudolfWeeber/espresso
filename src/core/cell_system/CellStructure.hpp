@@ -987,7 +987,8 @@ public:
    */
   void rebuild_verlet_list_cabana(auto &&kernel, bool rebuild_verlet_list) {
     assert(is_verlet_list_cabana_rebuild_needed());
-    if (rebuild_verlet_list) {
+    // a failed allocation has switched the Verlet list off
+    if (rebuild_verlet_list and use_verlet_list) {
       auto const fill = [&]() {
         kernel(m_decomposition->local_cells(), m_decomposition->box(),
                *m_verlet_list_cabana);

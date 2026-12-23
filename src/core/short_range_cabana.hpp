@@ -89,9 +89,9 @@ ESPRESSO_ATTR_ALWAYS_INLINE inline void link_cell_kokkos(
     Kokkos::View<int *, Kokkos::DefaultHostExecutionSpace> const &id_to_index,
     int const max_id, auto const &intra_operator, auto const &inter_operator) {
 
-  // implementation detail: max_id refers to the max local particle id,
-  // but ghost particles from other ranks may have larger particle ids;
-  // -1 is used as a sentinel value for particle ids from other threads
+  // implementation detail: max_id is the largest id of the local and ghost
+  // particles, i.e. the last valid entry of id_to_index;
+  // -1 is used as a sentinel value for particle ids without an index
 
   // Hoist the cuboid minimum-image parameters by value: the fold runs once
   // per candidate pair and must not chase the BoxGeometry reference for its
@@ -326,7 +326,7 @@ update_aosoa_charges(CellStructure &cell_structure) {
 #endif
 
 // Optional replacement for the Verlet-list pair loop. When set, it is invoked
-// with the current Verlet list and the pack particle count instead of the
+// with the current Verlet list and its number of rows instead of the
 // generic Cabana::neighbor_parallel_for over @p nonbonded_kernel. forces.cpp
 // installs the compile-time-specialized pair kernel this way when the active
 // feature set allows it; energy/pressure leave it empty and keep the generic

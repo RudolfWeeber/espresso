@@ -227,7 +227,7 @@ void CellStructure::rebuild_local_properties(double const pair_cutoff) {
 
     m_verlet_list_cabana = std::make_unique<ListType>(0ul, num_local, 0ul);
   }
-  realloc_verlet_list_cabana(num_local, row_capacity);
+  realloc_verlet_list_cabana(num_local, use_verlet_list ? row_capacity : 0ul);
 #ifdef ESPRESSO_NPT
   if (not m_local_virial) {
     m_local_virial = std::make_unique<VirialType>("local_virial");
