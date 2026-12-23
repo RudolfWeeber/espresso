@@ -84,7 +84,7 @@ class LennardJonesTest(ut.TestCase):
         system.part.all().v = 25. * v / np.linalg.norm(v, axis=1)[:, None]
         system.integrator.run(steps=0)
         system.integrator.run(steps=5)
-        # the particles moved less than half the skin
+        # no Verlet list rebuild: the particles moved less than half the skin
         self.assertEqual(system.cell_system.get_state()["verlet_reuse"], 0.)
         f_vl = np.copy(system.part.all().f)
 

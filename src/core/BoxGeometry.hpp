@@ -123,8 +123,8 @@ public:
    * The fold subtracts <tt>rint(dx / L) * L</tt> from a difference @c dx.
    * For |dx| <= 0.45 L (or in a non-periodic direction) that term is zero,
    * so the folded difference is bitwise the plain difference (up to the
-   * sign of a zero, which does not change its square). The margin to 0.5
-   * covers the rounding of @c dx and of the product.
+   * sign of a zero, which does not change its square). This is true for any
+   * bound up to 0.5; 0.45 stays clear of the tie at half a box length.
    */
   bool fold_is_identity(Utils::Vector3d const &extent) const noexcept {
     return extent[0u] * m_length_inv_masked[0u] <= 0.45 and
