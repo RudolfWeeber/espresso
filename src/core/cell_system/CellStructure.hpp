@@ -205,10 +205,8 @@ private:
   /** @brief Verlet list skin. */
   double m_verlet_skin = 0.;
   double m_verlet_reuse = 0.;
-  int m_cached_max_local_particle_id = 0;
   std::size_t m_num_local_particles_cached = 0;
   int m_max_id = 0;
-  std::unique_ptr<Kokkos::View<int *, memory_space>> m_id_to_index;
   std::unique_ptr<ForceType> m_local_force;
   /**
    * @brief Scatter view of @c m_local_force. Its replicas are all-zero
@@ -565,9 +563,6 @@ public:
    * this node, or -1 if there are no particles on this node.
    */
   int get_max_local_particle_id() const;
-  int get_cached_max_local_particle_id() const {
-    return m_cached_max_local_particle_id;
-  }
   std::size_t get_num_local_particles_cached() const {
     return m_num_local_particles_cached;
   }
@@ -897,7 +892,15 @@ public:
    */
   void contribute_and_reset_force_replicas();
 
-  auto &get_id_to_index() { return *m_id_to_index; }
+  /**
+   * @brief Index in @ref get_unique_particles of the particle with id @p id,
+   * or -1 if there is no such particle on this rank. Valid after
+   * @ref set_index_map.
+   */
+  int get_unique_index(int const id) const {
+    auto const *p = get_local_particle(id);
+    return p ? p->unique_index() : -1;
+  }
   auto &get_local_force() { return *m_local_force; }
   auto get_scatter_force() { return *m_scatter_force; }
 #ifdef ESPRESSO_ROTATION

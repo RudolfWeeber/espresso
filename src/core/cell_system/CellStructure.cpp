@@ -71,7 +71,6 @@
 #include <span>
 #include <stdexcept>
 #include <string>
-#include <unordered_set>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -100,7 +99,6 @@ void CellStructure::clear_local_properties() {
   m_scatter_virial.reset();
   m_local_virial.reset();
 #endif
-  m_id_to_index.reset();
   m_aosoa.reset();
   m_verlet_list_cabana.reset();
   m_bond_state->clear();
@@ -187,13 +185,6 @@ void CellStructure::rebuild_local_properties(double const pair_cutoff) {
       m_dip_fld_replicas_dirty = false;
 #endif
     }
-    auto const required_index_size = get_cached_max_local_particle_id() + 1;
-    if (get_id_to_index().extent(0) !=
-        static_cast<std::size_t>(required_index_size)) {
-      Kokkos::realloc(Kokkos::WithoutInitializing, get_id_to_index(),
-                      required_index_size);
-    }
-    kokkos_deep_copy(execution_space{}, get_id_to_index(), -1);
     // Resize particle views using AoSoA_pack's resize method
     m_aosoa->resize(num_part);
     kokkos_deep_copy(execution_space{}, m_aosoa->flags, uint8_t{0});
@@ -212,11 +203,6 @@ void CellStructure::rebuild_local_properties(double const pair_cutoff) {
     m_scatter_dip_fld.emplace(
         Kokkos::Experimental::create_scatter_view(*m_local_dip_fld));
 #endif
-    m_id_to_index = std::make_unique<Kokkos::View<int *, memory_space>>(
-        Kokkos::view_alloc(execution_space{}, Kokkos::WithoutInitializing,
-                           "id_to_index"),
-        get_cached_max_local_particle_id() + 1);
-    kokkos_deep_copy(execution_space{}, get_id_to_index(), -1);
     // Create AoSoA_pack and initialize with resize
     m_aosoa = std::make_unique<AoSoA_pack>();
     m_aosoa->resize(num_part);
@@ -344,7 +330,6 @@ void CellStructure::set_index_map() {
   auto &unique_particles = m_unique_particles;
   unique_particles.clear();
   unique_particles.resize(count_local_particles());
-  std::unordered_set<int> registered_index{};
   using execution_space = Kokkos::DefaultHostExecutionSpace;
   int n_threads = execution_space().concurrency();
 
@@ -353,7 +338,6 @@ void CellStructure::set_index_map() {
   // so packing them into shared cache lines makes the sweep bounce lines
   // between L3 domains
   struct alignas(64) PerThreadCounts {
-    int max_id = 0;
     int pair = 0;
     int angle = 0;
     int dihedral = 0;
@@ -363,8 +347,8 @@ void CellStructure::set_index_map() {
   enumerate_local_particles(*this, [&unique_particles, &thread_counts](
                                        std::size_t index, Particle &p) {
     unique_particles[index] = &p;
+    p.set_unique_index(static_cast<int>(index));
     auto &counts = thread_counts[omp_get_thread_num()];
-    counts.max_id = std::max(p.id(), counts.max_id);
     for (auto const bond : p.bonds()) {
       if (not bond.partner_ids().empty()) {
         auto const partner_ids = bond.partner_ids();
@@ -382,29 +366,32 @@ void CellStructure::set_index_map() {
   int pair_count = 0;
   int angle_count = 0;
   int dihedral_count = 0;
-  int max_id = 0;
   for (auto const &counts : thread_counts) {
     pair_count += counts.pair;
     angle_count += counts.angle;
     dihedral_count += counts.dihedral;
-    max_id = std::max(counts.max_id, max_id);
   }
   set_local_bond_numbers(pair_count, angle_count, dihedral_count);
   m_bond_state->allocate();
+  // Ghost images of local particles share the index of the local particle.
+  // Of the other ghosts, the first copy of each id is registered; all copies
+  // share its index. The particle index entry of the id is a ghost then,
+  // and serves as the marker of the registered ids.
   for (auto &p : ghost_particles()) {
-    auto const *local_particle = get_local_particle(p.id());
-    if (not local_particle or not local_particle->is_ghost()) {
-      continue;
-    }
-    if (registered_index.contains(p.id())) {
-      continue;
-    }
-    registered_index.insert(p.id());
-    unique_particles.emplace_back(&p);
-    max_id = std::max(p.id(), max_id);
+    p.set_unique_index(-1);
   }
-  registered_index.clear();
-  m_cached_max_local_particle_id = max_id;
+  for (auto &p : ghost_particles()) {
+    auto *const indexed_particle = get_local_particle(p.id());
+    if (not indexed_particle) {
+      continue;
+    }
+    if (indexed_particle->is_ghost() and indexed_particle->unique_index() < 0) {
+      indexed_particle->set_unique_index(
+          static_cast<int>(unique_particles.size()));
+      unique_particles.emplace_back(&p);
+    }
+    p.set_unique_index(indexed_particle->unique_index());
+  }
   m_num_local_particles_cached = unique_particles.size();
 }
 
@@ -529,7 +516,10 @@ void CellStructure::set_local_bond_numbers(int pair_value, int angle_value,
 void CellStructure::clear_new_bonds() { m_bond_state->clear_new_bonds(); }
 void CellStructure::add_new_bond(int bond_id,
                                  std::vector<int> const &particle_ids) {
-  m_bond_state->add_new_bond(bond_id, particle_ids, get_id_to_index());
+  std::vector<int> particle_indices(particle_ids.size());
+  std::ranges::transform(particle_ids, particle_indices.begin(),
+                         [this](int const id) { return get_unique_index(id); });
+  m_bond_state->add_new_bond(bond_id, particle_indices);
 }
 void CellStructure::rebuild_bond_list() { m_bond_state->rebuild(); }
 #endif // ESPRESSO_COLLISION_DETECTION

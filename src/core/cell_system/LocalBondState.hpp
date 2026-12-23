@@ -82,8 +82,8 @@ struct LocalBondState {
 
 #ifdef ESPRESSO_COLLISION_DETECTION
   void clear_new_bonds();
-  void add_new_bond(int bond_id, std::vector<int> const &particle_ids,
-                    Kokkos::View<int *, execution_space> const &id_to_index);
+  /** @param particle_indices unique particle indices of the bond partners */
+  void add_new_bond(int bond_id, std::vector<int> const &particle_indices);
   void rebuild();
 #endif
 };

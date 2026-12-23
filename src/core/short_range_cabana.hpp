@@ -83,15 +83,14 @@ commit_particle(Particle const &p, auto const index,
 #endif
 }
 
-ESPRESSO_ATTR_ALWAYS_INLINE inline void link_cell_kokkos(
-    std::span<Cell *const> cells, BoxGeometry const &box_geo,
-    auto const &verlet_criterion,
-    Kokkos::View<int *, Kokkos::DefaultHostExecutionSpace> const &id_to_index,
-    int const max_id, auto const &intra_operator, auto const &inter_operator) {
+ESPRESSO_ATTR_ALWAYS_INLINE inline void
+link_cell_kokkos(std::span<Cell *const> cells, BoxGeometry const &box_geo,
+                 auto const &verlet_criterion, auto const &intra_operator,
+                 auto const &inter_operator) {
 
-  // implementation detail: max_id refers to the max local particle id,
-  // but ghost particles from other ranks may have larger particle ids;
-  // -1 is used as a sentinel value for particle ids from other threads
+  // implementation detail: the operators take the indices of the particles
+  // in the unique particle list (Particle::unique_index(), set by
+  // CellStructure::set_index_map()); particles without index (-1) are skipped
 
   // Hoist the cuboid minimum-image parameters by value: the fold runs once
   // per candidate pair and must not chase the BoxGeometry reference for its
@@ -107,24 +106,19 @@ ESPRESSO_ATTR_ALWAYS_INLINE inline void link_cell_kokkos(
       };
 
   auto intra_kernel = [&cells, minimum_image_dist2, &verlet_criterion,
-                       &id_to_index, &intra_operator, max_id](const int i) {
+                       &intra_operator](const int i) {
     auto &local_particles = cells[i]->particles();
     for (auto it = local_particles.begin(); it != local_particles.end(); ++it) {
       auto const &p1 = *it;
-      if (p1.id() <= max_id) {
-        auto const ii = id_to_index(p1.id());
-        if (ii >= 0) {
-          // pairs in this cell
-          for (auto jt = std::next(it); jt != local_particles.end(); ++jt) {
-            if ((*jt).id() <= max_id) {
-              if (verlet_criterion(p1, *jt,
-                                   minimum_image_dist2(p1.pos(), jt->pos()))) {
-                auto const jj = id_to_index((*jt).id());
-                if (jj >= 0) {
-                  intra_operator(ii, jj);
-                }
-              }
-            }
+      auto const ii = p1.unique_index();
+      if (ii >= 0) {
+        // pairs in this cell
+        for (auto jt = std::next(it); jt != local_particles.end(); ++jt) {
+          auto const jj = jt->unique_index();
+          if (jj >= 0 and
+              verlet_criterion(p1, *jt,
+                               minimum_image_dist2(p1.pos(), jt->pos()))) {
+            intra_operator(ii, jj);
           }
         }
       }
@@ -132,24 +126,19 @@ ESPRESSO_ATTR_ALWAYS_INLINE inline void link_cell_kokkos(
   };
 
   auto inter_kernel = [&cells, minimum_image_dist2, &verlet_criterion,
-                       &id_to_index, &inter_operator, max_id](const int i) {
+                       &inter_operator](const int i) {
     auto &local_particles = cells[i]->particles();
     for (auto const &p1 : local_particles) {
-      if (p1.id() <= max_id) {
-        auto const ii = id_to_index(p1.id());
-        if (ii >= 0) {
-          // pairs with neighboring cells
-          for (auto &neighbor : cells[i]->neighbors().red()) {
-            for (auto const &p2 : neighbor->particles()) {
-              if (p2.id() <= max_id) {
-                if (verlet_criterion(p1, p2,
-                                     minimum_image_dist2(p1.pos(), p2.pos()))) {
-                  auto const jj = id_to_index(p2.id());
-                  if (jj >= 0) {
-                    inter_operator(ii, jj);
-                  }
-                }
-              }
+      auto const ii = p1.unique_index();
+      if (ii >= 0) {
+        // pairs with neighboring cells
+        for (auto &neighbor : cells[i]->neighbors().red()) {
+          for (auto const &p2 : neighbor->particles()) {
+            auto const jj = p2.unique_index();
+            if (jj >= 0 and
+                verlet_criterion(p1, p2,
+                                 minimum_image_dist2(p1.pos(), p2.pos()))) {
+              inter_operator(ii, jj);
             }
           }
         }
@@ -185,12 +174,9 @@ update_cabana_state(CellStructure &cell_structure,
   auto const rebuild = cell_structure.prepare_verlet_list_cabana(pair_cutoff);
   auto const &unique_particles = cell_structure.get_unique_particles();
   auto const n_part = unique_particles.size();
-  auto const max_id = cell_structure.get_cached_max_local_particle_id();
   auto &aosoa = cell_structure.get_aosoa();
 
   if (rebuild) {
-    auto &id_to_index = cell_structure.get_id_to_index();
-
     // ===================================================
     // Fill particle storage (full commit)
     // ===================================================
@@ -207,11 +193,10 @@ update_cabana_state(CellStructure &cell_structure,
 #endif
     kokkos_parallel_range_for<execution_space>(
         "AoSoA write", std::size_t{0}, n_part,
-        [&unique_particles, &aosoa, &id_to_index, &cell_structure, &pair_count,
-         &angle_count, &dihedral_count](int const index) {
+        [&unique_particles, &aosoa, &cell_structure, &pair_count, &angle_count,
+         &dihedral_count](int const index) {
           auto const &p = *unique_particles.at(index);
           commit_particle(p, index, aosoa, true);
-          id_to_index(p.id()) = index;
           if (not p.is_ghost()) {
             cell_structure.update_bond_storage(pair_count, angle_count,
                                                dihedral_count, p);
@@ -224,9 +209,10 @@ update_cabana_state(CellStructure &cell_structure,
       auto &pair_bond_list = bs.pair_list;
       kokkos_parallel_range_for<host_space>(
           "resolve_pair_bond_indices", std::size_t{0}, pair_count,
-          [&pair_bond_list, &id_to_index](int idx) {
+          [&pair_bond_list, &cell_structure](int idx) {
             for (int col = 0; col < 2; ++col) {
-              pair_bond_list(idx, col) = id_to_index(pair_bond_list(idx, col));
+              pair_bond_list(idx, col) =
+                  cell_structure.get_unique_index(pair_bond_list(idx, col));
             }
           });
     }
@@ -234,10 +220,10 @@ update_cabana_state(CellStructure &cell_structure,
       auto &angle_bond_list = bs.angle_list;
       kokkos_parallel_range_for<host_space>(
           "resolve_angle_bond_indices", std::size_t{0}, angle_count,
-          [&angle_bond_list, &id_to_index](int idx) {
+          [&angle_bond_list, &cell_structure](int idx) {
             for (int col = 0; col < 3; ++col) {
               angle_bond_list(idx, col) =
-                  id_to_index(angle_bond_list(idx, col));
+                  cell_structure.get_unique_index(angle_bond_list(idx, col));
             }
           });
     }
@@ -245,10 +231,10 @@ update_cabana_state(CellStructure &cell_structure,
       auto &dihedral_bond_list = bs.dihedral_list;
       kokkos_parallel_range_for<host_space>(
           "resolve_dihedral_bond_indices", std::size_t{0}, dihedral_count,
-          [&dihedral_bond_list, &id_to_index](int idx) {
+          [&dihedral_bond_list, &cell_structure](int idx) {
             for (int col = 0; col < 4; ++col) {
               dihedral_bond_list(idx, col) =
-                  id_to_index(dihedral_bond_list(idx, col));
+                  cell_structure.get_unique_index(dihedral_bond_list(idx, col));
             }
           });
     }
@@ -270,7 +256,7 @@ update_cabana_state(CellStructure &cell_structure,
             CellStructure::ListType &verlet_list) {
           auto const verlet_criterion = make_verlet_criterion();
           link_cell_kokkos(
-              std::move(cells), box, verlet_criterion, id_to_index, max_id,
+              std::move(cells), box, verlet_criterion,
               [&](const int i, const int j) {
                 // intra cell loop
                 verlet_list.addNeighborLB(i, j);
@@ -422,8 +408,6 @@ void cabana_short_range(auto const &pair_bonds_kernel,
             auto const verlet_criterion = make_verlet_criterion();
             link_cell_kokkos(
                 std::move(cells), box, verlet_criterion,
-                cell_structure.get_id_to_index(),
-                cell_structure.get_cached_max_local_particle_id(),
                 [&](const int i, const int j) {
                   // intra cell loop
                   nonbonded_kernel(i, j);
