@@ -32,6 +32,8 @@
 #include <atomic>
 #include <cstdint>
 #include <span>
+#include <string>
+#include <type_traits>
 
 struct CellStructure::AoSoA_pack {
   using PositionViewType =
@@ -62,57 +64,73 @@ struct CellStructure::AoSoA_pack {
 
   AoSoA_pack() = default;
 
-  AoSoA_pack(std::size_t num_particles) { resize(num_particles); }
+  /** @name Optional fields
+   * Allocated and committed once a kernel can read them, see
+   * @ref CellStructure::required_aosoa_fields.
+   */
+  /**@{*/
+  bool with_charge = false;
+  bool with_director = false;
+  bool with_dipm = false;
+  bool with_mass = false;
+  /**@}*/
 
+  /**
+   * @brief Set the extent of all allocated fields to @p num_particles and
+   * allocate the fields in @p required.
+   *
+   * Views with the right extent are kept. Kokkos::realloc() would zero-fill
+   * them, but the full AoSoA commit that follows every rebuild of the local
+   * properties writes every allocated field of every particle (the flags are
+   * zeroed by the caller).
+   */
   HOST_ONLY_QUALIFIER
-  void resize(std::size_t num_particles) {
+  void resize(std::size_t num_particles, AoSoAFields const &required) {
     if (position.extent(0) == 0) {
       // First allocation
       position = PositionViewType("position", num_particles);
       image = ImageViewType("image", num_particles);
-#ifdef ESPRESSO_ELECTROSTATICS
-      charge = ChargeViewType("charge", num_particles);
-#endif
       id = IdViewType("id", num_particles);
       type = TypeViewType("type", num_particles);
-#ifdef ESPRESSO_MASS
-      mass = MassViewType("mass", num_particles);
-#endif
       flags = FlagsViewType("flags", num_particles);
       velocity = PositionViewType("velocity", num_particles);
-#if defined(ESPRESSO_GAY_BERNE) or defined(ESPRESSO_DIPOLES)
-      director = DirectorViewType("director", num_particles);
-#endif
-#ifdef ESPRESSO_DIPOLES
-      dipm = DipmViewType("dipm", num_particles);
-#endif
-    } else if (position.extent(0) == num_particles) {
-      // Same extent: keep the views. Kokkos::realloc() would zero-fill them,
-      // but the full AoSoA commit that follows every rebuild of the local
-      // properties writes every field of every particle (the flags are
-      // zeroed by the caller).
-      return;
-    } else {
+    } else if (position.extent(0) != num_particles) {
       // Reallocation
       Kokkos::realloc(position, num_particles);
       Kokkos::realloc(image, num_particles);
-#ifdef ESPRESSO_ELECTROSTATICS
-      Kokkos::realloc(charge, num_particles);
-#endif
       Kokkos::realloc(id, num_particles);
       Kokkos::realloc(type, num_particles);
-#ifdef ESPRESSO_MASS
-      Kokkos::realloc(mass, num_particles);
-#endif
       Kokkos::realloc(flags, num_particles);
       Kokkos::realloc(velocity, num_particles);
+    }
+    [[maybe_unused]] auto const resize_optional =
+        [num_particles](auto &view, std::string const &label, bool &allocated,
+                        bool const needed) {
+          allocated = allocated or needed;
+          if (allocated and view.extent(0) != num_particles) {
+            view = std::remove_cvref_t<decltype(view)>(label, num_particles);
+          }
+        };
+#ifdef ESPRESSO_ELECTROSTATICS
+    resize_optional(charge, "charge", with_charge, required.charge);
+#endif
+#ifdef ESPRESSO_MASS
+    resize_optional(mass, "mass", with_mass, required.mass);
+#endif
 #if defined(ESPRESSO_GAY_BERNE) or defined(ESPRESSO_DIPOLES)
-      Kokkos::realloc(director, num_particles);
+    resize_optional(director, "director", with_director, required.director);
 #endif
 #ifdef ESPRESSO_DIPOLES
-      Kokkos::realloc(dipm, num_particles);
+    resize_optional(dipm, "dipm", with_dipm, required.dipm);
 #endif
-    }
+  }
+
+  /** Whether all fields in @p required are allocated. */
+  bool has_fields(AoSoAFields const &required) const {
+    return (with_charge or not required.charge) and
+           (with_director or not required.director) and
+           (with_dipm or not required.dipm) and
+           (with_mass or not required.mass);
   }
 
   template <typename array_layout, typename T, std::size_t N>

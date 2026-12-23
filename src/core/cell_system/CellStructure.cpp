@@ -31,14 +31,18 @@
 #include "LocalBox.hpp"
 #include "Particle.hpp"
 #include "aosoa_pack.hpp"
+#include "bonded_interactions/bonded_interaction_data.hpp"
 #include "cell_system/CellStructureType.hpp"
 #include "communication.hpp"
+#include "electrostatics/coulomb.hpp"
 #include "errorhandling.hpp"
 #include "ghosts.hpp"
 #include "ghosts/HaloExchange.hpp"
 #include "integrators/Propagation.hpp"
 #include "kokkos_helpers.hpp"
 #include "lees_edwards/lees_edwards.hpp"
+#include "magnetostatics/dipoles.hpp"
+#include "nonbonded_interactions/nonbonded_interaction_data.hpp"
 #include "particle_enumeration.hpp"
 #include "particle_node.hpp"
 #include "particle_reduction.hpp"
@@ -143,6 +147,33 @@ static auto estimate_max_counts(double pair_cutoff,
   return max_counts;
 }
 
+CellStructure::AoSoAFields CellStructure::required_aosoa_fields() const {
+  [[maybe_unused]] auto const &system = get_system();
+  AoSoAFields fields{};
+  [[maybe_unused]] auto const any_bonds = not system.bonded_ias->empty();
+#ifdef ESPRESSO_ELECTROSTATICS
+  fields.charge = any_bonds or (system.coulomb.impl and
+                                system.coulomb.impl->solver.has_value());
+#endif
+#ifdef ESPRESSO_MASS
+  fields.mass = any_bonds;
+#endif
+#ifdef ESPRESSO_DIPOLES
+  fields.dipm = system.dipoles.impl and system.dipoles.impl->solver.has_value();
+  fields.director = fields.dipm;
+#endif
+#ifdef ESPRESSO_GAY_BERNE
+  fields.director =
+      fields.director or
+      system.nonbonded_ias->pair_potential_active(PairPotential::GayBerne);
+#endif
+  return fields;
+}
+
+bool CellStructure::aosoa_has_required_fields() const {
+  return not m_aosoa or m_aosoa->has_fields(required_aosoa_fields());
+}
+
 void CellStructure::rebuild_local_properties(double const pair_cutoff) {
 #ifdef ESPRESSO_CALIPER
   ESPRESSO_CALI_MARK_FUNCTION;
@@ -195,7 +226,7 @@ void CellStructure::rebuild_local_properties(double const pair_cutoff) {
     }
     kokkos_deep_copy(execution_space{}, get_id_to_index(), -1);
     // Resize particle views using AoSoA_pack's resize method
-    m_aosoa->resize(num_part);
+    m_aosoa->resize(num_part, required_aosoa_fields());
     kokkos_deep_copy(execution_space{}, m_aosoa->flags, uint8_t{0});
     m_verlet_list_cabana->reallocData(num_part, max_counts);
   } else { // local properties are initialized
@@ -219,7 +250,7 @@ void CellStructure::rebuild_local_properties(double const pair_cutoff) {
     kokkos_deep_copy(execution_space{}, get_id_to_index(), -1);
     // Create AoSoA_pack and initialize with resize
     m_aosoa = std::make_unique<AoSoA_pack>();
-    m_aosoa->resize(num_part);
+    m_aosoa->resize(num_part, required_aosoa_fields());
     kokkos_deep_copy(execution_space{}, m_aosoa->flags, uint8_t{0});
 
     m_verlet_list_cabana =
