@@ -122,7 +122,7 @@ void kokkos_reduce_and_zero_replicas(std::span<T> replicas, std::span<T> dest,
   constexpr std::size_t block = 512u;
   auto const n_values = dest.size();
   // nothing to reduce, e.g. one thread when replica 0 is the destination
-  if (n_values == 0u or replicas.empty()) {
+  if (n_values == 0u or (replicas.empty() and not overwrite)) {
     return;
   }
   assert(partition > 0u);

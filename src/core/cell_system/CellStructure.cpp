@@ -145,23 +145,18 @@ static auto estimate_max_counts(double pair_cutoff,
 
 /**
  * @brief Allocate a zero-filled ScatterView and return its destination view.
- * The destination is replica 0 of the ScatterView (@c subview()), so a
- * quantity needs one allocation instead of a destination plus separate
- * replicas: with n threads there are n replicas, not n + 1. With one
- * thread, the destination is the only replica. Kernels write to it
- * directly and the reduction is skipped. This avoids writing, reading and
- * zeroing an extra replica in every force calculation.
+ * The destination is replica 0 of the ScatterView (@c subview()): with
+ * n threads there are n replicas and no separate destination array.
  * @c contribute() only adds the other replicas to the destination, and
- * @c reset() zeroes the destination together with the replicas.
+ * @c reset() zeroes the destination together with the other replicas.
  *
- * The first write to a page decides on which NUMA domain it lands, so
- * the zeroing on allocation follows the access pattern. The destination
- * is zeroed by all threads over the particle index, like the per-particle
- * loops access it, and the other replicas by @c reset_except(). A plain
- * @c reset(), as in the ScatterView constructor, would place the whole
- * destination on the NUMA domain of the first thread. The ScatterView is
- * therefore created empty, which sets its label, and then reallocated
- * without initialization.
+ * The first write to a page decides on which NUMA domain it lands. A
+ * plain @c reset(), as in the ScatterView constructor, would place the
+ * whole destination on the NUMA domain of the first thread. The ScatterView
+ * is therefore created empty, which sets its label, and then reallocated
+ * without initialization. @c deep_copy() zeroes a large destination with
+ * all threads over the particle index, like the per-particle loops access
+ * it. @c reset_except() zeroes the other replicas.
  */
 template <class ScatterView, typename... Extents>
 static auto emplace_scatter_view(std::optional<ScatterView> &scatter_view,

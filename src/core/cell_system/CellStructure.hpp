@@ -887,11 +887,12 @@ public:
   void set_kokkos_handle(std::shared_ptr<KokkosHandle> handle);
   void rebuild_local_properties(double pair_cutoff);
   void reset_local_properties();
-  /** @brief Zero the local force view. Its scatter replicas are zero. */
+  /** @brief Zero the local force view. The other scatter replicas are zero. */
   void reset_local_force_buffers();
   /**
-   * @brief Add the scatter replicas to the local force view and zero them.
-   * Every force calculation that scatters forces ends with this reduction.
+   * @brief Add the other scatter replicas to the local force view and zero
+   * them. Every force calculation that scatters forces ends with this
+   * reduction.
    */
   void contribute_and_reset_force_replicas();
 
