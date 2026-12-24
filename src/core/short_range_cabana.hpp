@@ -103,11 +103,10 @@ class NeighborCandidates {
   std::vector<unsigned> m_selected;
 
   void ensure_capacity(std::size_t const n) {
-    if (id.size() < n) {
+    if (particle.size() < n) {
       for (auto *v : {&x, &y, &z, &dist2}) {
         v->resize(n);
       }
-      id.resize(n);
       particle.resize(n);
       m_selected.resize(n);
     }
@@ -117,7 +116,6 @@ public:
   /** @name Per-candidate data */
   /**@{*/
   std::vector<double> x, y, z;
-  std::vector<int> id;
   std::vector<Particle const *> particle;
   /** Squared distance to the position last passed to @ref calc_dist2. */
   std::vector<double> dist2;
@@ -144,7 +142,6 @@ public:
         x[m_size] = p.pos()[0];
         y[m_size] = p.pos()[1];
         z[m_size] = p.pos()[2];
-        id[m_size] = p.id();
         particle[m_size] = &p;
         ++m_size;
       }
@@ -323,7 +320,7 @@ ESPRESSO_ATTR_ALWAYS_INLINE inline void link_cell_kokkos(
       for (auto const t : candidates.within(verlet_criterion.eff_max_cut2())) {
         if (verlet_criterion(p1, *candidates.particle[t],
                              candidates.dist2[t])) {
-          auto const jj = id_to_index(candidates.id[t]);
+          auto const jj = id_to_index(candidates.particle[t]->id());
           if (jj >= 0) {
             inter_operator(ii, jj);
           }
