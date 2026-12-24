@@ -87,18 +87,14 @@ CellStructure::~CellStructure() {
 
 void CellStructure::clear_local_properties() {
   m_scatter_force.reset();
-  m_local_force.reset();
 #ifdef ESPRESSO_ROTATION
   m_scatter_torque.reset();
-  m_local_torque.reset();
 #endif
 #ifdef ESPRESSO_DIPOLE_FIELD_TRACKING
   m_scatter_dip_fld.reset();
-  m_local_dip_fld.reset();
 #endif
 #ifdef ESPRESSO_NPT
   m_scatter_virial.reset();
-  m_local_virial.reset();
 #endif
   m_id_to_index.reset();
   m_aosoa.reset();
@@ -144,8 +140,8 @@ static auto estimate_max_counts(double pair_cutoff,
 }
 
 /**
- * @brief Allocate a zero-filled ScatterView and return its destination view.
- * The destination is replica 0 of the ScatterView (@c subview()): with
+ * @brief Allocate a zero-filled ScatterView. Its destination view is
+ * replica 0 of the ScatterView (@c subview()): with
  * n threads there are n replicas and no separate destination array.
  * @c contribute() only adds the other replicas to the destination, and
  * @c reset() zeroes the destination together with the other replicas.
@@ -159,7 +155,7 @@ static auto estimate_max_counts(double pair_cutoff,
  * it. @c reset_except() zeroes the other replicas.
  */
 template <class ScatterView, typename... Extents>
-static auto emplace_scatter_view(std::optional<ScatterView> &scatter_view,
+static void emplace_scatter_view(std::optional<ScatterView> &scatter_view,
                                  std::string const &label,
                                  Extents const... extents) {
   scatter_view.emplace(label, Extents{0}...);
@@ -167,7 +163,6 @@ static auto emplace_scatter_view(std::optional<ScatterView> &scatter_view,
   auto const destination = scatter_view->subview();
   kokkos_deep_copy(typename ScatterView::execution_space{}, destination, 0.);
   scatter_view->reset_except(destination);
-  return destination;
 }
 
 void CellStructure::rebuild_local_properties(double const pair_cutoff) {
@@ -186,29 +181,25 @@ void CellStructure::rebuild_local_properties(double const pair_cutoff) {
     max_counts = num_part * 2ul;
   }
 #endif
-  if (m_local_force) { // local properties are reallocated
-    if (get_local_force().extent(0) == num_part) {
-      // Extents unchanged (always the case with a single MPI rank): zero the
-      // existing buffers in place instead of freeing and reallocating the
-      // O(n_threads * N) ScatterView scratch on every Verlet rebuild.
-      reset_local_force_buffers();
-      reset_torque_replicas_if_dirty();
-      reset_dip_fld_replicas_if_dirty();
-    } else {
-      // extent changed: reallocate the ScatterViews with their destinations
-      get_local_force() =
-          emplace_scatter_view(m_scatter_force, "local_force", num_part);
+  if (m_scatter_force and get_local_force().extent(0) == num_part) {
+    // Extents unchanged (always the case with a single MPI rank): zero the
+    // existing buffers in place instead of freeing and reallocating the
+    // O(n_threads * N) ScatterView scratch on every Verlet rebuild.
+    reset_local_force_buffers();
+    reset_torque_replicas_if_dirty();
+    reset_dip_fld_replicas_if_dirty();
+  } else {
+    emplace_scatter_view(m_scatter_force, "local_force", num_part);
 #ifdef ESPRESSO_ROTATION
-      get_local_torque() =
-          emplace_scatter_view(m_scatter_torque, "local_torque", num_part);
-      m_torque_replicas_dirty = false;
+    emplace_scatter_view(m_scatter_torque, "local_torque", num_part);
+    m_torque_replicas_dirty = false;
 #endif
 #ifdef ESPRESSO_DIPOLE_FIELD_TRACKING
-      get_local_dip_fld() =
-          emplace_scatter_view(m_scatter_dip_fld, "local_dip_fld", num_part);
-      m_dip_fld_replicas_dirty = false;
+    emplace_scatter_view(m_scatter_dip_fld, "local_dip_fld", num_part);
+    m_dip_fld_replicas_dirty = false;
 #endif
-    }
+  }
+  if (m_aosoa) { // local properties are reallocated
     auto const required_index_size = get_cached_max_local_particle_id() + 1;
     if (get_id_to_index().extent(0) !=
         static_cast<std::size_t>(required_index_size)) {
@@ -221,16 +212,6 @@ void CellStructure::rebuild_local_properties(double const pair_cutoff) {
     kokkos_deep_copy(execution_space{}, m_aosoa->flags, uint8_t{0});
     m_verlet_list_cabana->reallocData(num_part, max_counts);
   } else { // local properties are initialized
-    m_local_force = std::make_unique<ForceType>(
-        emplace_scatter_view(m_scatter_force, "local_force", num_part));
-#ifdef ESPRESSO_ROTATION
-    m_local_torque = std::make_unique<ForceType>(
-        emplace_scatter_view(m_scatter_torque, "local_torque", num_part));
-#endif
-#ifdef ESPRESSO_DIPOLE_FIELD_TRACKING
-    m_local_dip_fld = std::make_unique<ForceType>(
-        emplace_scatter_view(m_scatter_dip_fld, "local_dip_fld", num_part));
-#endif
     m_id_to_index = std::make_unique<Kokkos::View<int *, memory_space>>(
         Kokkos::view_alloc(execution_space{}, Kokkos::WithoutInitializing,
                            "id_to_index"),
@@ -245,9 +226,8 @@ void CellStructure::rebuild_local_properties(double const pair_cutoff) {
         std::make_unique<ListType>(0ul, num_part, max_counts);
   }
 #ifdef ESPRESSO_NPT
-  if (not m_local_virial) {
-    m_local_virial = std::make_unique<VirialType>(
-        emplace_scatter_view(m_scatter_virial, "local_virial"));
+  if (not m_scatter_virial) {
+    emplace_scatter_view(m_scatter_virial, "local_virial");
   } else {
     reset_virial_replicas_if_dirty();
   }
@@ -272,7 +252,8 @@ void CellStructure::reset_local_force_buffers() {
 }
 
 void CellStructure::contribute_and_reset_force_replicas() {
-  kokkos_contribute_and_zero_replicas(get_local_force(), *m_scatter_force);
+  auto local_force = get_local_force();
+  kokkos_contribute_and_zero_replicas(local_force, *m_scatter_force);
 }
 
 void CellStructure::reset_torque_replicas_if_dirty() {
