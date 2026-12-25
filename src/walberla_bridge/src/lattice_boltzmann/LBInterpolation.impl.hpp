@@ -74,18 +74,19 @@ namespace detail {
  * Along each axis, the kernels access the nodes <tt>floor(x - 0.5) + gl</tt>
  * and <tt>floor(x - 0.5) + gl + 1</tt> of the field with ghost layers, where
  * @c x is the block-local coordinate and @c gl the number of ghost layers.
- * All accesses stay inside the field if <tt>x < n + gl - 0.5</tt>,
- * with @c n the number of nodes of the block.
+ * All accesses stay inside the field if
+ * <tt>0.5 - gl <= x < n + gl - 0.5</tt>, with @c n the number of nodes
+ * of the block.
  * The particle coupling only passes positions up to half a cell beyond
- * the block, i.e. <tt>x < n + 0.5</tt>. A position just below that bound
- * can round onto it, in the conversion to single precision (300.49999
- * becomes 300.5f) or in the conversion from MD units.
+ * the block, i.e. <tt>-0.5 <= x < n + 0.5</tt>. A position just below the
+ * upper bound can round onto it, in the conversion to single precision
+ * (300.49999 becomes 300.5f) or in the conversion from MD units.
+ * A position on the lower bound can round below it in the conversion
+ * from MD units.
  * The kernel would then access a node beyond the ghost layer with a zero
- * interpolation weight, which is an out-of-bounds access.
- * Such positions are moved to the largest representable value below the
- * bound, which changes them by at most one unit in the last place.
- * The lower bound <tt>0.5 - gl</tt> needs no such treatment, because it is
- * representable and rounding cannot cross it.
+ * or negligible interpolation weight, which is an out-of-bounds access.
+ * Such positions are moved to the nearest representable value inside the
+ * bounds.
  *
  * @param pos                 Positions in LB units
  * @param block_lower_corner  Lower corner of the block in LB units
@@ -99,6 +100,8 @@ to_block_local_positions(std::vector<Utils::Vector3d> const &pos,
                          Utils::Vector3d const &block_lower_corner,
                          Utils::Vector3d const &block_upper_corner,
                          unsigned int ghost_layers) {
+  auto const lower_bound =
+      FloatType(0.5) - static_cast<FloatType>(ghost_layers);
   std::array<FloatType, 3> upper_bound;
   for (std::size_t i : {0ul, 1ul, 2ul}) {
     auto const n_nodes = block_upper_corner[i] - block_lower_corner[i];
@@ -114,6 +117,7 @@ to_block_local_positions(std::vector<Utils::Vector3d> const &pos,
       if (x >= upper_bound[i]) {
         x = std::nextafter(upper_bound[i], FloatType(0));
       }
+      x = std::max(x, lower_bound);
       res.emplace_back(x);
     }
   }

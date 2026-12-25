@@ -384,8 +384,7 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(macroscopic_accessors, FT, test_types) {
 /*
  * Spread a force from a position just below a cell centre with the GPU
  * kernel. The interpolation weights must be computed in the precision
- * of the field: the double-precision kernel used to round the position
- * to single precision, which moved the force to the wrong pair of nodes.
+ * of the field, otherwise the force goes to the wrong pair of nodes.
  */
 BOOST_AUTO_TEST_CASE_TEMPLATE(gpu_force_interpolation_weights, FT, test_types) {
   auto const grid_dim = Utils::Vector3i::broadcast(24);
@@ -439,6 +438,13 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(interpolation_positions_in_halo, FT, test_types) {
       // the lower halo face
       pos.emplace_back(lower + Utils::Vector3d::broadcast(-0.5 + eps));
     }
+    // the conversion from MD units can round a position on the lower halo
+    // face to a value just below it
+    auto below = lower - Utils::Vector3d::broadcast(0.5);
+    for (auto &x : below) {
+      x = std::nextafter(x, x - 1.);
+    }
+    pos.emplace_back(below);
     auto const res =
         walberla::detail::to_block_local_positions<FT>(pos, lower, upper, gl);
     BOOST_REQUIRE_EQUAL(res.size(), 3ul * pos.size());

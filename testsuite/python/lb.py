@@ -729,12 +729,7 @@ class LBTest:
         """
         Couple particles whose periodic images lie just below the upper
         face of the LB halo, which is half a cell beyond the local domain.
-        These positions used to round onto the face in the GPU kernels
-        (in the conversion to single precision, and in a single-precision
-        ``floorf`` in the double-precision kernel), which then spread the
-        force onto a node beyond the ghost layer. That out-of-bounds access
-        is only reliably detected by ``compute-sanitizer``, but the force
-        balance must hold regardless.
+        The forces on the particles and on the fluid must balance.
         """
         system = self.system
         lbf = self.lb_class(**self.params, **self.lb_params)
