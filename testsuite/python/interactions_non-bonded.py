@@ -675,6 +675,13 @@ class InteractionsNonBondedTest(ut.TestCase):
         self.system.integrator.run(0)
         self.assertEqual(self.system.analysis.energy()["non_bonded"], 0.0)
 
+        # Test activation in a system that has already run
+        self.system.non_bonded_inter[0, 0].gay_berne.set_params(
+            sig=sigma_0, cut=cut, eps=epsilon_0, k1=k_1, k2=k_2, mu=mu, nu=nu)
+        self.system.integrator.run(recalc_forces=True, steps=0)
+        self.assertAlmostEqual(get_simulation_energy(), E_ref, delta=delta)
+        np.testing.assert_allclose(np.copy(p2.f), f2_ref, atol=delta, rtol=0.)
+
     def run_test(self, name, parameters, force_kernel,
                  energy_kernel, n_steps, n_initial_steps=0):
 

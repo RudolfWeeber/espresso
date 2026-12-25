@@ -898,9 +898,9 @@ public:
   /**
    * @brief Optional AoSoA fields that a kernel can read with the current
    * interactions and solvers.
-   * - charge: Coulomb solver (pair kernels, P3M, ELC, ICC), pair bonds
-   *   (all bond kernels read the charge product)
-   * - mass: bonds (thermalized bond)
+   * - charge: Coulomb solver (pair kernels, P3M, ELC, ICC), any bonded
+   *   interaction (all pair bond kernels read the charge product)
+   * - mass: any bonded interaction (thermalized bond)
    * - dipm: dipolar solver
    * - director: dipolar solver, Gay-Berne
    */
