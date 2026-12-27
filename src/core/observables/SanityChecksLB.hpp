@@ -25,14 +25,35 @@
 #include <utils/Vector.hpp>
 
 #include <cstddef>
+#include <vector>
 
 namespace Observables {
+
+/**
+ * @brief Fold LB sampling positions into the primary box.
+ * Positions in a Lees-Edwards box are returned unchanged, because folding
+ * ignores the offset and the shear velocity.
+ */
+inline auto fold_for_interpolation(BoxGeometry const &box_geo,
+                                   std::vector<Utils::Vector3d> positions) {
+  if (box_geo.type() != BoxType::LEES_EDWARDS) {
+    for (auto &pos : positions) {
+      pos = box_geo.folded_position(pos);
+    }
+  }
+  return positions;
+}
 
 /** @brief Bookkeeping of the box geometry and LB object memory address. */
 class SanityChecksLB {
   Utils::Vector3d m_box_l = Utils::Vector3d::broadcast(0.);
   double m_agrid = 0.;
   std::size_t m_lb_obj_tag = 0ul;
+  Utils::Vector3i m_periodicity{};
+
+  static Utils::Vector3i get_periodicity(BoxGeometry const &box_geo) {
+    return {box_geo.periodic(0u), box_geo.periodic(1u), box_geo.periodic(2u)};
+  }
 
   std::size_t get_lb_obj_tag(LB::Solver const &solver) const {
     std::size_t lb_obj_tag{0u};
@@ -48,6 +69,7 @@ public:
     m_box_l = box_geo.length();
     m_agrid = solver.get_agrid();
     m_lb_obj_tag = get_lb_obj_tag(solver);
+    m_periodicity = get_periodicity(box_geo);
   }
 
   bool mismatch(BoxGeometry const &box_geo, LB::Solver const &solver) const {
@@ -57,7 +79,8 @@ public:
     auto const same_lb_obj = get_lb_obj_tag(solver) == m_lb_obj_tag;
     auto const same_box_l = m_box_l == box_geo.length();
     auto const same_agrid = m_agrid == solver.get_agrid();
-    return not(same_lb_obj and same_box_l and same_agrid);
+    auto const same_periodicity = m_periodicity == get_periodicity(box_geo);
+    return not(same_lb_obj and same_box_l and same_agrid and same_periodicity);
   }
 };
 

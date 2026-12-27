@@ -38,7 +38,8 @@ LBVelocityProfile::operator()(boost::mpi::communicator const &comm) const {
   if (lb_sanity_checks.mismatch(*system.box_geo, lb)) {
     calculate_sampling_positions(*system.box_geo, lb);
   }
-  auto velocities = lb.get_coupling_interpolated_velocities(sampling_positions);
+  auto velocities = lb.get_coupling_interpolated_velocities(
+      fold_for_interpolation(*system.box_geo, sampling_positions));
 
   auto const [global_positions, global_velocities] =
       detail::gather(comm, sampling_positions, velocities);

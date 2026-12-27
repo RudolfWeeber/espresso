@@ -170,6 +170,31 @@ class CylindricalLBObservableCommon:
             np_hist_binary * self.v_z, core_hist_v_z)
         self.check_edges(vel_obs, np_edges)
 
+    def test_cylindrical_lb_vel_profile_outside_box(self):
+        """
+        Check that the profile of a cylinder that leaves the box
+        matches the profile of its periodic image inside the box.
+        """
+        rng = np.random.default_rng(seed=42)
+        velocities = rng.random((*self.lbf.shape, 3))
+        params = self.params.copy()
+        params['sampling_density'] = 2.
+        del params['ids']
+
+        def profile(center):
+            params['transform_params'] = \
+                espressomd.math.CylindricalTransformationParameters(
+                    center=center, axis=[1, 0, 0], orientation=[0, 0, 1])
+            obs = espressomd.observables.CylindricalLBVelocityProfile(**params)
+            return obs.calculate()
+
+        self.lbf[:, :, :].velocity = velocities
+        ref = profile([7., 7., 7.])
+        np.testing.assert_allclose(profile([21., -7., 35.]), ref, atol=1e-6)
+        # cylinder crossing a box face, fluid shifted along with it
+        self.lbf[:, :, :].velocity = np.roll(velocities, -7, axis=0)
+        np.testing.assert_allclose(profile([0., 7., 7.]), ref, atol=1e-6)
+
     def test_cylindrical_lb_profile_interface(self):
         """
         Test setters and getters of the script interface
