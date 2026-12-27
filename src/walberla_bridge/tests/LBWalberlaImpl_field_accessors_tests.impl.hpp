@@ -62,11 +62,13 @@
 #include <cstddef>
 #include <initializer_list>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <numeric>
 #include <ranges>
 #include <span>
 #include <sstream>
+#include <tuple>
 #include <vector>
 
 static Utils::Vector3i mpi_shape;
@@ -379,6 +381,66 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(macroscopic_accessors, FT, test_types) {
   Fixture<FT, lbmpy::Arch::CPU>().runTest();
 #endif
 }
+
+/*
+ * The GPU interpolation kernels access the nodes floor(x - 0.5) and
+ * floor(x - 0.5) + 1 of the block-local coordinate x along each axis.
+ * For positions in the halo, which extends half a cell beyond the block,
+ * these nodes must be in the block or its ghost layer.
+ */
+BOOST_AUTO_TEST_CASE_TEMPLATE(interpolation_positions_in_halo, FT, test_types) {
+  auto constexpr ghost_layers = 1u;
+  for (auto const n : {4, 32, 300}) {
+    // block with n nodes per axis, starting at node n
+    auto const block = walberla::AABB(n, n, n, 2 * n, 2 * n, 2 * n);
+    auto const lower_face = n - 0.5;
+    auto const upper_face = 2 * n + 0.5;
+    for (auto const x :
+         {std::nextafter(lower_face, 0.), lower_face, n + 0.25,
+          upper_face - 1e-7, std::nextafter(upper_face, 0.), upper_face}) {
+      auto const res = walberla::to_block_local_positions<FT>(
+          {Utils::Vector3d::broadcast(x)}, block, ghost_layers);
+      BOOST_REQUIRE_EQUAL(res.size(), 3ul);
+      for (auto const x_local : res) {
+        BOOST_TEST_INFO("n = " << n << ", x = " << x);
+        auto const node = static_cast<int>(std::floor(x_local - FT(0.5)));
+        BOOST_CHECK_GE(node, -1);
+        BOOST_CHECK_LE(node + 1, n);
+        // positions change by rounding errors only
+        BOOST_CHECK_SMALL(static_cast<double>(x_local) - (x - n),
+                          2. * std::numeric_limits<FT>::epsilon() * (n + 1.));
+      }
+    }
+  }
+}
+
+#if defined(__CUDACC__) and defined(ESPRESSO_TEST_BUILD_FOR_GPU)
+/* Positions outside the halo are moved to the halo boundary. */
+BOOST_AUTO_TEST_CASE_TEMPLATE(interpolation_outside_halo, FT, test_types) {
+  auto lb = Fixture<FT, lbmpy::Arch::GPU>().lbfluid;
+  lb->set_collision_model(0., 42u);
+  for (int y = 0; y < 4; ++y) {
+    for (int z = 0; z < 4; ++z) {
+      lb->set_node_density({1, y, z}, 1. + 0.1 * y + 0.01 * z);
+      lb->set_node_velocity({1, y, z}, {0.01 * y, 0.01 * z, 0.});
+    }
+  }
+  lb->ghost_communication();
+  auto const halo_boundary = std::nextafter(FT(4.5), FT(0));
+  for (auto const &[outside, inside, node] :
+       {std::tuple{4.75, static_cast<double>(halo_boundary), 4},
+        std::tuple{-0.75, -0.5, -1}}) {
+    std::vector<Utils::Vector3d> const pos = {{1.5, outside, 1.5}};
+    std::vector<Utils::Vector3d> const ref = {{1.5, inside, 1.5}};
+    BOOST_CHECK(lb->get_velocities_at_pos(pos) ==
+                lb->get_velocities_at_pos(ref));
+    BOOST_CHECK(lb->get_densities_at_pos(pos) == lb->get_densities_at_pos(ref));
+    lb->add_forces_at_pos(pos, {{1., 2., 3.}});
+    auto const force = *lb->get_node_force_to_be_applied({1, node, 1});
+    BOOST_CHECK_SMALL((force - Utils::Vector3d{1., 2., 3.}).norm(), 1e-5);
+  }
+}
+#endif
 
 BOOST_AUTO_TEST_SUITE_END()
 
