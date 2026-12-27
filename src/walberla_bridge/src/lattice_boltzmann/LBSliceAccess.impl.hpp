@@ -197,6 +197,8 @@ template <typename FloatType, lbmpy::Arch Architecture>
 void LBWalberlaImpl<FloatType, Architecture>::set_slice_population(
     Utils::Vector3i const &lower_corner, Utils::Vector3i const &upper_corner,
     std::vector<double> const &population) {
+  m_pending_ghost_comm.set(GhostComm::PDF);
+  m_pending_ghost_comm.set(GhostComm::VEL);
   for_each_block_in_slice(
       get_lattice(), lower_corner, upper_corner,
       [&](auto &block, auto const &bci, auto const &ci,

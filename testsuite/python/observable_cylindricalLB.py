@@ -271,6 +271,31 @@ class CylindricalLBObservableCommon:
             core_hist_fl_z)
         self.check_edges(flux_obs, np_edges)
 
+    def test_cylindrical_lb_flux_density_obs_at_box_boundary(self):
+        """
+        Check the fluid density that the observable uses for a particle
+        between the last and the first layer of nodes of the box,
+        after a time step.
+        """
+        n_x = self.lbf.shape[0]
+        self.lbf[:, :, :].velocity = [0.03, 0.02, 0.01]
+        self.lbf[n_x - 1, :, :].density = 1.5 * self.lb_params['density']
+        self.system.integrator.run(
+            round(self.lb_params['tau'] / self.system.time_step))
+        density = np.copy(self.lbf[:, :, :].density)
+        p = self.system.part.add(pos=[0.25, 3.5, 4.5])
+        params = {**self.params, 'ids': [p.id], 'min_z': -7., 'max_z': 7.}
+        flux = espressomd.observables.CylindricalLBFluxDensityProfileAtParticlePositions(
+            **params).calculate()
+        vel = espressomd.observables.CylindricalLBVelocityProfileAtParticlePositions(
+            **params).calculate()
+        # the flux density is the product of the interpolated density and
+        # velocity at the position of the particle
+        density_obs = np.linalg.norm(np.sum(flux, axis=(0, 1, 2))) / \
+            np.linalg.norm(np.sum(vel, axis=(0, 1, 2)))
+        density_ref = 0.25 * density[n_x - 1, 3, 4] + 0.75 * density[0, 3, 4]
+        np.testing.assert_allclose(density_obs, density_ref, rtol=1e-5)
+
 
 @utx.skipIfMissingFeatures(["WALBERLA"])
 class CylindricalLBObservableWalberlaDoublePrecisionCPU(

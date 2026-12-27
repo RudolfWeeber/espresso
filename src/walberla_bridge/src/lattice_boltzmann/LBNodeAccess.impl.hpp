@@ -81,7 +81,7 @@ bool LBWalberlaImpl<FloatType, Architecture>::set_node_velocity(
 template <typename FloatType, lbmpy::Arch Architecture>
 std::optional<double> LBWalberlaImpl<FloatType, Architecture>::get_node_density(
     Utils::Vector3i const &node, bool consider_ghosts) const {
-  assert(not(consider_ghosts and m_pending_ghost_comm.test(GhostComm::PDF)));
+  assert(not(consider_ghosts and has_pending_pdf_ghost_comm()));
   auto bc = get_block_and_cell(get_lattice(), node, consider_ghosts);
   if (!bc)
     return std::nullopt;
@@ -112,7 +112,7 @@ template <typename FloatType, lbmpy::Arch Architecture>
 std::optional<std::vector<double>>
 LBWalberlaImpl<FloatType, Architecture>::get_node_population(
     Utils::Vector3i const &node, bool consider_ghosts) const {
-  assert(not(consider_ghosts and m_pending_ghost_comm.test(GhostComm::PDF)));
+  assert(not(consider_ghosts and has_pending_pdf_ghost_comm()));
   auto bc = get_block_and_cell(get_lattice(), node, consider_ghosts);
   if (!bc)
     return std::nullopt;

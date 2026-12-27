@@ -130,6 +130,8 @@ public:
     /** @brief Ghost communication operations. */
     enum GhostCommFlags : unsigned {
       PDF, ///< PDFs communication
+      /// PDFs communication, only needed to read ghost PDFs
+      PDF_DEFERRED,
       VEL, ///< velocities communication
       LAF, ///< last applied forces communication
       UBB, ///< boundaries communication
@@ -335,7 +337,13 @@ private:
     // LB stream collide
     integrate_stream_collide(blocks);
     // Mark pending ghost layer updates
-    // As pdf and laf are communicated directly afterwards, they are not set
+    // The streaming communicator only updates the ghost PDFs that the next
+    // time step reads, hence the other ghost PDFs are updated on demand.
+    // With Lees-Edwards boundary conditions, it updates all ghost PDFs, and
+    // interpolating them again with another shear offset changes the flow.
+    if (not has_lees_edwards_bc()) {
+      m_pending_ghost_comm.set(GhostComm::PDF_DEFERRED);
+    }
     m_pending_ghost_comm.set(GhostComm::VEL);
     m_pending_ghost_comm.set(GhostComm::LAF);
     m_pdf_streaming_communicator->communicate();
@@ -492,19 +500,23 @@ public:
    * @brief Perform all pending ghost layer updates.
    * Uses a lazy scheme: ghost communications are only executed when
    * they have been marked as pending by a preceding write operation.
+   * The PDF communication that is deferred after a time step stays pending
+   * until @ref ghost_communication_pdf is called.
    */
   void ghost_communication() override {
     if (m_pending_ghost_comm.any()) {
       assert(m_mpi_cart_comm_observer.is_valid());
       ghost_communication_boundary();
-      ghost_communication_pdf();
+      if (m_pending_ghost_comm.test(GhostComm::PDF)) {
+        ghost_communication_pdf();
+      }
       ghost_communication_laf();
       ghost_communication_vel();
     }
   }
 
   void ghost_communication_pdf() override {
-    if (m_pending_ghost_comm.test(GhostComm::PDF)) {
+    if (has_pending_pdf_ghost_comm()) {
       assert(m_mpi_cart_comm_observer.is_valid());
       m_pdf_communicator->communicate();
       if (has_lees_edwards_bc()) {
@@ -512,6 +524,7 @@ public:
         apply_lees_edwards_pdf_interpolation(blocks);
       }
       m_pending_ghost_comm.reset(GhostComm::PDF);
+      m_pending_ghost_comm.reset(GhostComm::PDF_DEFERRED);
     }
   }
 
@@ -555,11 +568,18 @@ public:
       apply_lees_edwards_interpolation();
     }
     m_pending_ghost_comm.reset(GhostComm::PDF);
+    m_pending_ghost_comm.reset(GhostComm::PDF_DEFERRED);
     m_pending_ghost_comm.reset(GhostComm::VEL);
     m_pending_ghost_comm.reset(GhostComm::LAF);
   }
 
 private:
+  /** @brief Whether the ghost PDFs must be communicated before a read. */
+  bool has_pending_pdf_ghost_comm() const {
+    return m_pending_ghost_comm.test(GhostComm::PDF) or
+           m_pending_ghost_comm.test(GhostComm::PDF_DEFERRED);
+  }
+
   // ---- Lees-Edwards Boundary Conditions ----
 
   auto has_lees_edwards_bc() const {

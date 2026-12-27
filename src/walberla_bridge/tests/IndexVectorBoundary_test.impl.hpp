@@ -305,8 +305,9 @@ struct Setup {
   BlockDataID pdfs_id[2];
   // NOLINTNEXTLINE(bugprone-random-generator-seed)
   std::mt19937 rng{42u};
+  uint_t gl;
 
-  Setup() {
+  explicit Setup(uint_t ghost_layers = Testing::gl) : gl(ghost_layers) {
     blocks = blockforest::createUniformBlockGrid(
         uint_t(2), uint_t(1), uint_t(1), uint_t(6), uint_t(5), uint_t(4), 1.,
         uint_t(1), uint_t(1), uint_t(1), false, false, false);
@@ -390,11 +391,12 @@ struct Setup {
 
   /**
    * Index in @ref pdfs of the component @p f of the cell (@p x, @p y, @p z)
-   * of the block number @p block_index, which has 6x5x4 cells.
+   * of the block number @p block_index, which has 6x5x4 cells and the
+   * default number of ghost layers.
    */
   static std::size_t value_index(std::size_t block_index, int32_t x, int32_t y,
                                  int32_t z, int32_t f) {
-    constexpr auto g = std::ptrdiff_t(gl);
+    constexpr auto g = std::ptrdiff_t(Testing::gl);
     constexpr std::ptrdiff_t n_x = 6 + 2 * g;
     constexpr std::ptrdiff_t n_y = 5 + 2 * g;
     constexpr std::ptrdiff_t n_z = 4 + 2 * g;
@@ -554,11 +556,49 @@ BOOST_AUTO_TEST_CASE(index_vectors_from_flag_field) {
         BOOST_CHECK_EQUAL(boundary.getForceVector(&block, type).size(),
                           expected.size());
       }
+      // all the ghost layers but the outermost one are searched for links
+      BOOST_CHECK(boundary.getIndexVector(&block, Links::GHOST).empty());
       n_links += boundary.getIndexVector(&block).size();
     }
     BOOST_CHECK_GT(n_links, 0u);
     BOOST_CHECK_EQUAL(cells.size(), n_links);
   }
+}
+
+BOOST_AUTO_TEST_CASE(ghost_links) {
+  // a single ghost layer, which is not searched for links, and a boundary
+  // cell in a corner of the first block, which has 6x5x4 cells: 6 of its
+  // neighbors are in the block and the 12 others are in the ghost layer
+  Setup setup(uint_t(1));
+  Cell const corner(5, 4, 3);
+  setup.set_flags({corner});
+  std::vector<Cell> cells;
+  Boundary boundary(setup.blocks, setup.pdfs_id[0], Recorder{&cells}, "test");
+  setup.fill(boundary);
+  auto &block = *setup.blocks->begin();
+  auto const &ghost = boundary.getIndexVector(&block, Links::GHOST);
+  BOOST_CHECK_EQUAL(boundary.getIndexVector(&block).size(), 6u);
+  BOOST_REQUIRE_EQUAL(ghost.size(), 12u);
+  BOOST_CHECK_EQUAL(cells.size(), 18u);
+  for (std::size_t i = 0; i < ghost.size(); ++i) {
+    // one ghost link per direction, from the ghost layer to the boundary cell
+    auto const d = Stencil::dir[ghost[i].dir];
+    BOOST_CHECK(i == 0 or ghost[i - 1].dir < ghost[i].dir);
+    BOOST_CHECK(not CellInterval(0, 0, 0, 5, 4, 3)
+                        .contains(ghost[i].x, ghost[i].y, ghost[i].z));
+    BOOST_CHECK(Cell(ghost[i].x + stencil::cx[d], ghost[i].y + stencil::cy[d],
+                     ghost[i].z + stencil::cz[d]) == corner);
+    BOOST_CHECK_EQUAL(ghost[i].value, 5. + 0.1 * 4. + 0.01 * 3.);
+  }
+  // the kernel runs on the ghost links, whose forces are not part of the
+  // force on the boundary
+  boundary.run(&block);
+  auto const pdfs = setup.pdfs(0);
+  auto const force = boundary.getForce(&block);
+  boundary.ghost(&block);
+  BOOST_CHECK(setup.pdfs(0) != pdfs);
+  BOOST_CHECK(boundary.getForce(&block) == force);
+  BOOST_CHECK_GT(boundary.getForce(&block, Links::GHOST).length(), 0.);
 }
 
 BOOST_AUTO_TEST_CASE(fill_resets_the_forces) {

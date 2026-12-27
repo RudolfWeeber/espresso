@@ -24,6 +24,7 @@ import itertools
 
 import espressomd
 import espressomd.lb
+import espressomd.shapes
 import espressomd.utils
 import espressomd.observables
 import espressomd.electrostatics
@@ -823,6 +824,26 @@ class LBTest:
         for node_velocity in lbf[:, :, :].velocity.reshape((-1, 3)):
             np.testing.assert_allclose(
                 np.copy(node_velocity), fluid_velocity, atol=1E-6)
+
+    def test_boundary_and_node_access(self):
+        """
+        Writing back the populations of a node between time steps doesn't
+        change the flow along a moving wall.
+        """
+        velocities = []
+        for write_back in (False, True):
+            lbf = self.lb_class(**self.params, **self.lb_params)
+            self.system.lb = lbf
+            shape = espressomd.shapes.Wall(
+                normal=[1., 0., 0.], dist=self.params['agrid'])
+            lbf.add_boundary_from_shape(shape, velocity=[0., 0.01, 0.02])
+            for _ in range(3):
+                if write_back:
+                    lbf[2, 2, 2]._population = lbf[2, 2, 2]._population
+                self.system.integrator.run(1)
+            velocities.append(np.copy(lbf[:, :, :].velocity))
+            self.system.lb = None
+        np.testing.assert_array_equal(velocities[1], velocities[0])
 
     @utx.skipIfMissingFeatures("EXTERNAL_FORCES")
     def test_unequal_time_step(self):

@@ -174,7 +174,15 @@ public:
         std::make_shared<BoundaryClass>(m_blocks, value_field_id, callback);
   }
 
-  void operator()(IBlock *block) { (*m_boundary)(block); }
+  /**
+   * @brief Apply the boundary condition to the links of a block, including
+   * the links that start in its ghost layer. The ghost layer of the field
+   * must be up to date.
+   */
+  void operator()(IBlock *block) {
+    (*m_boundary)(block);
+    m_boundary->ghost(block);
+  }
 
   [[nodiscard]] bool
   node_is_boundary(signed_integral_vector auto const &node) const {

@@ -41,14 +41,15 @@
  * Which cells have links is defined by the link policy (see below); the
  * description of the vectors is the one of the lattice Boltzmann boundaries,
  * the default policy @ref walberla::FluidLinks.
- * Each block stores three index vectors, which are filled by
+ * Each block stores four index vectors, which are filled by
  * @ref walberla::IndexVectorBoundary::fillFromFlagField :
  * - @c ALL: all links of the block, ordered by direction first (in the order
  *   of the stencil), then by the order of the cells in memory;
  * - @c INNER: the links of the cells that are at least one cell away from the
  *   boundary of the block (cells of the interval @c xyzSize() shrunk by one);
  * - @c OUTER: the other links (in the layer of cells next to the block
- *   boundary and in the first ghost layer).
+ *   boundary and in the first ghost layer);
+ * - @c GHOST: the ghost links (see below), which are not part of @c ALL.
  *
  * @c INNER and @c OUTER are the links of @c ALL that fulfill the condition,
  * in the same relative order. The kernel can run on any of the three vectors
@@ -62,13 +63,27 @@
  * from two links unless both write the same value (write/write overlap, e.g.
  * the flux of the fixed flux boundary through a face that two links share).
  *
+ * Ghost links
+ * -----------
+ * A ghost link starts in a fluid cell of the ghost layer and points to a
+ * boundary cell in the interior of the block. The same link is in @c ALL of
+ * the neighboring block, where it writes to the ghost copy of the boundary
+ * cell. Running the kernel on the @c GHOST links (@c ghost after @c run)
+ * writes the same value to the boundary cell itself, so that communicating
+ * the field does not change the value that the fluid cell reads. The ghost
+ * layers of the field must be up to date. The forces of the @c GHOST links
+ * must not be added to the force on the boundary, because the neighboring
+ * block already counts them. With two ghost layers, @c GHOST is empty,
+ * because @c ALL contains these links.
+ *
  * Link policies
  * -------------
  * The template argument @c LinkPolicy selects the cells that are searched for
  * links and the cells that the links point to. The policy is a struct with
- * three @c static @c constexpr members:
+ * four @c static @c constexpr members:
  * - @c fluid_cells_only: a link starts only in a cell without the boundary
  *   flag;
+ * - @c ghost_links: the block also stores the ghost links;
  * - @c skip_center: there is no link in the direction @c stencil::C;
  * - @c ghost_margin: the cells that are searched are the interior of the
  *   block and all ghost layers except for the outermost @c ghost_margin
@@ -128,9 +143,9 @@
  * until @c ForceVector::syncCPU(type) was called for the type in question
  * (every type, not only @c ALL); @c getForce(block, type) does it itself.
  *
- * The bridge only uses the @c ALL vectors: @c getIndexVector(block) and
- * @c getForceVector(block) return them, and so does @c getForce(block) for the
- * total force.
+ * The bridge only uses the @c ALL vectors and the ghost links:
+ * @c getIndexVector(block) and @c getForceVector(block) return the @c ALL
+ * vectors, and so does @c getForce(block) for the total force.
  *
  * Interface of the derived class
  * ------------------------------
@@ -197,7 +212,7 @@ enum class IndexVectorMemory { Host, Device };
 
 /** @brief The types of index vectors (and force vectors) of a block. */
 struct IndexVectorTypes {
-  enum Type { ALL = 0, INNER = 1, OUTER = 2, NUM_TYPES = 3 };
+  enum Type { ALL = 0, INNER = 1, OUTER = 2, GHOST = 3, NUM_TYPES = 4 };
 };
 
 namespace detail {
@@ -306,6 +321,7 @@ class IndexVectors : public detail::TypedVectors<IndexInfo, Memory> {
 public:
   using Base = detail::TypedVectors<IndexInfo, Memory>;
   using Base::ALL;
+  using Base::GHOST;
   using Base::INNER;
   using Base::OUTER;
   using typename Base::Type;
@@ -324,6 +340,7 @@ class ForceVector : public detail::TypedVectors<ForceStruct, Memory> {
 
 public:
   using Base::ALL;
+  using Base::GHOST;
   using Base::INNER;
   using Base::OUTER;
   using typename Base::Type;
@@ -355,6 +372,7 @@ public:
  */
 struct FluidLinks {
   static constexpr bool fluid_cells_only = true;
+  static constexpr bool ghost_links = true;
   static constexpr bool skip_center = false;
   static constexpr int ghost_margin = 1;
 };
@@ -368,6 +386,7 @@ struct FluidLinks {
  */
 struct DomainLinksNoCenter {
   static constexpr bool fluid_cells_only = false;
+  static constexpr bool ghost_links = false;
   static constexpr bool skip_center = true;
   static constexpr int ghost_margin = 1;
 };
@@ -380,6 +399,7 @@ struct DomainLinksNoCenter {
  */
 struct DomainLinksWithGhostLayers {
   static constexpr bool fluid_cells_only = false;
+  static constexpr bool ghost_links = false;
   static constexpr bool skip_center = false;
   static constexpr int ghost_margin = 0;
 };
@@ -427,6 +447,8 @@ class IndexVectorBoundary {
   static_assert(LinkPolicy::ghost_margin >= 1 or Stencil::Size == 1,
                 "Searching the outermost ghost layer requires a stencil that "
                 "has no direction but the center.");
+  static_assert(not LinkPolicy::ghost_links or LinkPolicy::ghost_margin >= 1,
+                "A ghost link starts in a ghost layer that is not searched.");
   static_assert(not(LinkPolicy::skip_center and Stencil::Size == 1),
                 "A link policy that skips the center has no links with a "
                 "stencil that has no direction but the center.");
@@ -496,6 +518,10 @@ public:
   void outer(IBlock *block, stream_t stream = nullptr) {
     run_impl(block, IndexVectors::OUTER, stream);
   }
+  /** @brief Run the kernel on the @c GHOST links of the block. */
+  void ghost(IBlock *block, stream_t stream = nullptr) {
+    run_impl(block, IndexVectors::GHOST, stream);
+  }
 
   std::function<void(IBlock *)> getSweep(stream_t stream = nullptr) {
     return [this, stream](IBlock *b) { this->run(b, stream); };
@@ -525,7 +551,8 @@ public:
    * is a cell of the region of the link policy, with the domain flag (and
    * without the boundary flag for @c FluidLinks), whose neighbor in the
    * direction of the link has the boundary flag. The value callback is called
-   * once per link, with the boundary cell, in the order of @c ALL.
+   * once per link, with the boundary cell, in the order of @c ALL, then once
+   * per ghost link.
    */
   template <typename FlagField_T>
   void fillFromFlagField(std::shared_ptr<StructuredBlockForest> const &blocks,
@@ -558,14 +585,21 @@ public:
     auto &indexVectorAll = indexVectors->indexVector(IndexVectors::ALL);
     auto &indexVectorInner = indexVectors->indexVector(IndexVectors::INNER);
     auto &indexVectorOuter = indexVectors->indexVector(IndexVectors::OUTER);
+    auto &indexVectorGhost = indexVectors->indexVector(IndexVectors::GHOST);
     indexVectorAll.clear();
     indexVectorInner.clear();
     indexVectorOuter.clear();
+    indexVectorGhost.clear();
 
     WALBERLA_ASSERT_GREATER_EQUAL(flagField->nrOfGhostLayers(),
                                   uint_t(LinkPolicy::ghost_margin));
-    auto innerCells = flagField->xyzSize();
+    auto const blockCells = flagField->xyzSize();
+    auto innerCells = blockCells;
     innerCells.expand(cell_idx_t(-1));
+    auto const searchedGhostLayers =
+        cell_idx_c(flagField->nrOfGhostLayers() - LinkPolicy::ghost_margin);
+    auto searchedCells = blockCells;
+    searchedCells.expand(searchedGhostLayers);
 
     // one pass over the cells for each direction: the order of the links is
     // part of the behavior, because the forces are summed in this order
@@ -580,9 +614,25 @@ public:
           continue;
         }
       }
-      for (auto it = flagField->beginWithGhostLayerXYZ(cell_idx_c(
-               flagField->nrOfGhostLayers() - LinkPolicy::ghost_margin));
+      for (auto it = flagField->beginWithGhostLayerXYZ(searchedGhostLayers);
            it != flagField->end(); ++it) {
+        if constexpr (LinkPolicy::ghost_links) {
+          // ghost link: starts in the neighbor against the direction, a fluid
+          // cell outside of the searched region, and points to this cell
+          Cell const target(it.x(), it.y(), it.z());
+          Cell const start(it.x() - cx, it.y() - cy, it.z() - cz);
+          if (isFlagSet(it, boundaryFlag) and blockCells.contains(target) and
+              not searchedCells.contains(start) and
+              flagField->isFlagSet(start, domainFlag) and
+              not flagField->isFlagSet(start, boundaryFlag)) {
+            IndexInfo element(static_cast<int32_t>(start.x()),
+                              static_cast<int32_t>(start.y()),
+                              static_cast<int32_t>(start.z()), dirIdx);
+            Impl::assignValue(element,
+                              elementInitialiser(target, blocks, *block));
+            indexVectorGhost.emplace_back(element);
+          }
+        }
         if (!isFlagSet(it, domainFlag)) {
           continue;
         }

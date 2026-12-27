@@ -275,6 +275,7 @@ template <typename FloatType, lbmpy::Arch Architecture>
 std::vector<double>
 LBWalberlaImpl<FloatType, Architecture>::get_densities_at_pos(
     std::vector<Utils::Vector3d> const &pos) {
+  assert(not has_pending_pdf_ghost_comm());
   if (pos.empty()) {
     return {};
   }
@@ -332,7 +333,7 @@ template <typename FloatType, lbmpy::Arch Architecture>
 std::optional<double>
 LBWalberlaImpl<FloatType, Architecture>::get_density_at_pos(
     Utils::Vector3d const &pos, bool consider_points_in_halo) const {
-  assert(not m_pending_ghost_comm.test(GhostComm::PDF));
+  assert(not has_pending_pdf_ghost_comm());
   if (!consider_points_in_halo and !m_lattice->pos_in_local_domain(pos))
     return std::nullopt;
   if (consider_points_in_halo and !m_lattice->pos_in_local_halo(pos))

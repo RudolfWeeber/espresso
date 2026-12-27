@@ -39,6 +39,7 @@
 
 #include <mpi.h>
 
+#include <cstddef>
 #include <functional>
 #include <initializer_list>
 #include <memory>
@@ -462,6 +463,70 @@ BOOST_DATA_TEST_CASE(density_at_pos, bdata::make(all_lbs()), lb_generator) {
     BOOST_CHECK_THROW(lb->get_density_at_pos(pos_outside_domain, true),
                       std::runtime_error);
   }
+}
+
+BOOST_DATA_TEST_CASE(population_in_ghost_layer, bdata::make(all_lbs()),
+                     lb_generator) {
+  auto lb = lb_generator(params);
+  auto const &lattice = lb->get_lattice();
+  // whether the ghost nodes have the populations of their periodic images
+  auto const ghost_layer_is_up_to_date = [&]() {
+    auto result = true;
+    for (auto const &node : local_nodes_incl_ghosts(lattice)) {
+      auto const image = fold_node(node);
+      if (node != image and lattice.node_in_local_domain(image)) {
+        result &= lb->get_node_population(node, true) ==
+                  lb->get_node_population(image);
+      }
+    }
+    return result;
+  };
+
+  // after writing the populations of a slice
+  auto const [lower, upper] = lattice.get_local_grid_range();
+  auto const n_nodes = static_cast<std::size_t>(Utils::product(upper - lower));
+  std::vector<double> population(19u * n_nodes);
+  for (std::size_t i = 0u; i < population.size(); ++i) {
+    population[i] = 0.05 + 1e-6 * static_cast<double>(i);
+  }
+  lb->set_slice_population(lower, upper, population);
+  lb->ghost_communication();
+  BOOST_CHECK(ghost_layer_is_up_to_date());
+
+  // after a time step
+  lb->integrate();
+  lb->ghost_communication_pdf();
+  BOOST_CHECK(ghost_layer_is_up_to_date());
+}
+
+BOOST_DATA_TEST_CASE(boundary_in_block_corner, bdata::make(all_lbs()),
+                     lb_generator) {
+  // flow around a moving boundary node, whose neighbors are in the ghost layer
+  auto const run = [&lb_generator](bool communicate) {
+    auto lb = lb_generator(params);
+    auto const node = Vector3i{5, 5, 5};
+    std::vector<int> raster(Utils::product(params.grid_dimensions), 0);
+    raster[0] = 1; // node (0, 0, 0)
+    lb->update_boundary_from_shape(raster, {0.01, -0.02, 0.03});
+    for (int i = 0; i < 4; ++i) {
+      if (communicate) {
+        // write back the populations of a node and read the ghost layer
+        auto const population = lb->get_node_population(node);
+        lb->set_node_population(node,
+                                population.value_or(std::vector<double>{}));
+        lb->ghost_communication();
+        lb->ghost_communication_pdf();
+      }
+      lb->integrate();
+    }
+    std::vector<Vector3d> velocities;
+    for (auto const &n : local_nodes_incl_ghosts(lb->get_lattice(), false)) {
+      velocities.emplace_back(*lb->get_node_velocity(n));
+    }
+    return velocities;
+  };
+  // communicating the ghost layer between time steps doesn't change the flow
+  BOOST_CHECK(run(true) == run(false));
 }
 
 BOOST_DATA_TEST_CASE(total_momentum, bdata::make(all_lbs()), lb_generator) {
