@@ -61,6 +61,7 @@
 #include <memory>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 namespace System {
 
@@ -397,7 +398,19 @@ void System::update_dependent_particles() {
 #ifdef ESPRESSO_ELECTROSTATICS
   if (has_icc_enabled()) {
     rebuild_aosoa();
+    // The ICC iteration overwrites the particle forces. This function runs
+    // outside of the force calculation, at fixed particle positions: restore
+    // the forces, because the next time step starts from them.
+    std::vector<ParticleForce> forces;
+    forces.reserve(cell_structure->count_local_particles());
+    for (auto const &p : cell_structure->local_particles()) {
+      forces.emplace_back(p.force_and_torque());
+    }
     update_icc_particles();
+    auto it = forces.begin();
+    for (auto &p : cell_structure->local_particles()) {
+      p.force_and_torque() = *it++;
+    }
   }
 #endif
 

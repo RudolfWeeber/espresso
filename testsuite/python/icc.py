@@ -36,6 +36,7 @@ class TestICC(ut.TestCase):
 
     def tearDown(self):
         self.system.electrostatics.clear()
+        self.system.non_bonded_inter.reset()
         self.system.part.clear()
 
     def add_icc_particles(self, side_num_particles,
@@ -142,6 +143,36 @@ class TestICC(ut.TestCase):
                 1., new_charge_lower / charge_lower, delta=1e-3)
             self.assertAlmostEqual(
                 1., new_charge_upper / charge_upper, delta=1e-3)
+
+    @utx.skipIfMissingFeatures(["P3M", "WCA"])
+    def test_forces_are_preserved(self):
+        """
+        Calculating the energy or starting an integration updates the induced
+        charges, but must not change the forces on the particles.
+        """
+        system = self.system
+        icc_particles, normals, areas = self.add_icc_particles(10, 1e-3, 1.)
+        ions = system.part.add(
+            pos=[[10., 10., 5.], [10., 10., 5.9]], q=[1., -1.1])
+        system.non_bonded_inter[0, 0].wca.set_params(epsilon=1., sigma=1.)
+        system.electrostatics.solver = espressomd.electrostatics.P3M(
+            prefactor=1., mesh=[24, 24, 30], cao=5, r_cut=3., alpha=1.,
+            accuracy=1e-3, tune=False, check_neutrality=False)
+        system.electrostatics.extension = espressomd.electrostatic_extensions.ICC(
+            n_icc=len(areas), normals=normals, areas=areas,
+            epsilons=np.full_like(areas, 1e8), convergence=1e-4,
+            max_iterations=100, first_id=icc_particles.id[0], eps_out=1.,
+            relaxation=0.75, ext_field=[0., 0., 0.])
+        system.integrator.run(0, recalc_forces=True)
+        ref_forces = np.copy(system.part.all().f)
+        # the repulsion of the ions is much stronger than their attraction
+        self.assertGreater(ions.f[1, 2], 100.)
+        system.analysis.energy()
+        np.testing.assert_array_equal(
+            np.copy(system.part.all().f), ref_forces)
+        system.integrator.run(0)
+        np.testing.assert_array_equal(
+            np.copy(system.part.all().f), ref_forces)
 
 
 if __name__ == "__main__":
