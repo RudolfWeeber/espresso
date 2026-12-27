@@ -356,6 +356,13 @@ BOOST_DATA_TEST_CASE(velocity_at_node_and_pos, bdata::make(all_lbs()),
         low_corner - Utils::Vector3d::broadcast(0.6);
     BOOST_CHECK_THROW(lb->get_velocity_at_pos(pos_outside_domain, true),
                       std::runtime_error);
+    // check interpolation tolerates only rounding errors at the halo boundary
+    auto const halo_corner = low_corner - Vector3d::broadcast(0.5);
+    BOOST_CHECK(lb->get_velocity_at_pos(
+        halo_corner - Vector3d::broadcast(1e-14), true));
+    BOOST_CHECK_THROW(
+        lb->get_velocity_at_pos(halo_corner - Vector3d::broadcast(1e-6), true),
+        std::runtime_error);
   }
 }
 
@@ -415,6 +422,13 @@ BOOST_DATA_TEST_CASE(density_at_pos, bdata::make(all_lbs()), lb_generator) {
         low_corner - Utils::Vector3d::broadcast(0.6);
     BOOST_CHECK_THROW(lb->get_density_at_pos(pos_outside_domain, true),
                       std::runtime_error);
+    // check interpolation tolerates only rounding errors at the halo boundary
+    auto const halo_corner = low_corner - Vector3d::broadcast(0.5);
+    BOOST_CHECK(
+        lb->get_density_at_pos(halo_corner - Vector3d::broadcast(1e-14), true));
+    BOOST_CHECK_THROW(
+        lb->get_density_at_pos(halo_corner - Vector3d::broadcast(1e-6), true),
+        std::runtime_error);
   }
 }
 

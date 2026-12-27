@@ -725,6 +725,34 @@ class LBTest:
             self.system.integrator.run(1)
             self.assertTrue(p.f[0] != 0.0)
 
+    def test_viscous_coupling_cell_centers(self):
+        """
+        Couple particles placed on cell centers, including those half a cell
+        away from the boundary between two MPI ranks. Every particle must
+        couple exactly once, and only to the node at its position.
+        """
+        system = self.system
+        n_cells = 8
+        # agrid value for which positions in LB units have rounding errors
+        params = {**self.params, "agrid": 1.4}
+        system.box_l = 3 * [n_cells * params["agrid"]]
+        lbf = self.lb_class(**params, **self.lb_params)
+        system.lb = lbf
+        system.thermostat.set_lb(LB_fluid=lbf, seed=3, gamma=self.gamma)
+        lbf[:, :, :].velocity = np.random.random((*lbf.shape, 3))
+        ids = np.arange(n_cells)
+        partcls = system.part.add(
+            pos=(np.column_stack(3 * [ids]) + 0.5) * params["agrid"])
+        ref_forces = np.zeros((*lbf.shape, 3))
+        ref_forces[ids, ids, ids] = self.gamma * \
+            np.copy(lbf[:, :, :].velocity)[ids, ids, ids]
+        system.integrator.run(1)
+        np.testing.assert_allclose(
+            np.copy(partcls.f), ref_forces[ids, ids, ids], rtol=self.rtol)
+        np.testing.assert_allclose(
+            np.copy(lbf[:, :, :].last_applied_force), -ref_forces,
+            rtol=self.rtol, atol=self.atol)
+
     @utx.skipIfMissingFeatures("VIRTUAL_SITES_INERTIALESS_TRACERS")
     def test_tracers_coupling_rounding(self):
         import espressomd.propagation

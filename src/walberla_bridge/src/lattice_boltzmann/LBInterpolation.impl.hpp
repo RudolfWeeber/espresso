@@ -44,6 +44,15 @@
 namespace walberla {
 
 /**
+ * @brief Largest interpolation weight that is ignored on a node outside
+ * the ghost layers.
+ * Rounding errors in the conversion from MD to LB units can move a position
+ * out of the halo. The interpolation then assigns a weight to the next node
+ * that is not larger than the displacement in units of the grid spacing.
+ */
+inline constexpr double halo_rounding_tolerance = 1e-9;
+
+/**
  * @brief Exception for accessing a lattice node outside the local domain
  *  and ghost layers during B-spline interpolation.
  */
@@ -170,8 +179,11 @@ auto LBWalberlaImpl<FloatType,
           // outside ghost layers
           if (weight != 0.) {
             auto block = get_block_extended(lattice, node, 1u);
-            if (!block)
+            if (!block) {
+              if (weight < halo_rounding_tolerance)
+                return;
               throw interpolation_illegal_access("velocity", pos, node, weight);
+            }
             Vector3<FloatType> vel;
             if (m_has_boundaries and m_boundary->node_is_boundary(node)) {
               vel = m_boundary->get_node_value_at_boundary(node);
@@ -204,8 +216,11 @@ auto LBWalberlaImpl<FloatType,
           // outside ghost layers
           if (weight != 0.) {
             auto block = get_block_extended(lattice, node, 1u);
-            if (!block)
+            if (!block) {
+              if (weight < halo_rounding_tolerance)
+                return;
               throw interpolation_illegal_access("density", pos, node, weight);
+            }
             auto cell = to_cell(node);
             blocks.transformGlobalToBlockLocalCell(cell, *block);
             auto field =
