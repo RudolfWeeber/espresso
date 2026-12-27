@@ -39,7 +39,8 @@ std::vector<double> CylindricalLBVelocityProfile::operator()(
     calculate_sampling_positions(*system.box_geo, lb);
   }
 
-  auto velocities = lb.get_coupling_interpolated_velocities(sampling_positions);
+  auto velocities = lb.get_coupling_interpolated_velocities(
+      fold_for_interpolation(*system.box_geo, sampling_positions));
   auto pos_shifted_it = sampling_positions_cart.begin();
   std::vector<Utils::Vector3d> local_velocities{};
   local_velocities.reserve(velocities.size());

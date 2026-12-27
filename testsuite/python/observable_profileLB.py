@@ -99,6 +99,25 @@ class ObservableProfileLBCommon:
                          LB_VELOCITY_PROFILE_PARAMS['n_y_bins'] *
                          LB_VELOCITY_PROFILE_PARAMS['n_z_bins'] * 3)
 
+    def test_velocity_profile_outside_box(self):
+        rng = np.random.default_rng(seed=42)
+        self.lbf[:, :, :].velocity = rng.random((*self.lbf.shape, 3))
+
+        def profile(shift):
+            params = LB_VELOCITY_PROFILE_PARAMS.copy()
+            for axis, box_l, value in zip('xyz', self.system.box_l, shift):
+                params[f'min_{axis}'] += value * box_l
+                params[f'max_{axis}'] += value * box_l
+            obs = espressomd.observables.LBVelocityProfile(**params)
+            return obs.calculate()
+
+        ref = profile([0., 0., 0.])
+        np.testing.assert_allclose(profile([1., -1., 2.]), ref, atol=1e-6)
+        # range partially inside the box
+        np.testing.assert_allclose(
+            profile([0.5, 0., 0.]),
+            np.roll(ref, -self.lbf.shape[0] // 2, axis=0), atol=1e-6)
+
     def test_error_if_no_LB(self):
         self.system.lb = None
         obs = espressomd.observables.LBVelocityProfile(
