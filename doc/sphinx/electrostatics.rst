@@ -305,6 +305,29 @@ result in a minimal number of iterations. Also please make sure to read the
 corresponding articles, mainly :cite:`arnold13a,tyagi10a,kesselheim11a` before
 using it.
 
+In molecular dynamics simulations, the induced charges change little from one
+time step to the next. With ``extrapolate=True``, each time step starts from
+charges extrapolated linearly from the two previous steps, which reduces the
+number of iterations. The accuracy is still controlled by ``convergence``. The
+extrapolation does not help when the motion of the ions is not smooth, for
+example with Brownian dynamics or a large friction coefficient.
+
+With ``iterations``, ICC performs a fixed number of iterations instead of
+checking for convergence. Together with ``extrapolate=True``, a single iteration
+can be sufficient. Please note:
+
+* The accuracy depends on the time step and is not checked. Compare the forces
+  with those from a run with a small value of ``convergence``.
+* Do not change the system at a fixed simulation time, for example by moving
+  particles, changing their charges or minimizing the energy with the steepest
+  descent integrator. ICC then does not iterate until convergence, and the
+  induced charges are wrong. To change the system, create a new ICC object
+  afterwards.
+* With one iteration, the scheme is guaranteed to be stable for a relaxation
+  parameter below :math:`2 (\varepsilon + \varepsilon_\mathrm{out}) / (3 \varepsilon)`,
+  where :math:`\varepsilon` is the largest value in ``epsilons``. For metallic
+  surfaces, this limit (0.67) is below the default value of 0.7.
+
 .. _Electrostatic Layer Correction (ELC):
 
 Electrostatic Layer Correction (ELC)

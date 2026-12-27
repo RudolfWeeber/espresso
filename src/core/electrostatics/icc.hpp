@@ -137,8 +137,8 @@ struct ICCStar : public System::Leaf<ICCStar> {
    */
   void iteration();
 
-  /** @brief The history on the head node, gathered from all ranks: per ICC
-   *  particle (id - first_id) the charges q_prev and q_now (collective). */
+  /** @brief The history of all ICC particles, on every rank (collective).
+   *  Entries that the present owner of a particle lacks are dropped. */
   icc_history gather_history() const;
   /** @brief Set the history on every rank (collective; the same values on
    *  all ranks, e.g. from a checkpoint). */

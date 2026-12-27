@@ -115,9 +115,10 @@ public:
   Variant do_call_method(std::string const &name,
                          VariantMap const &params) override {
     if (name == "get_charge_history") {
-      // collective: every rank contributes its ICC particles
-      auto const history = actor()->gather_history();
-      if (not context()->is_head_node() or history.n_entries == 0) {
+      ::icc_history history;
+      context()->parallel_try_catch(
+          [&]() { history = actor()->gather_history(); });
+      if (history.n_entries == 0) {
         return {};
       }
       auto out = VariantMap{{"n_entries", history.n_entries},
@@ -139,8 +140,8 @@ public:
         history.time_now = get_value<double>(params, "time_now");
         history.q_prev = get_value<std::vector<double>>(params, "q_prev");
         history.q_now = get_value<std::vector<double>>(params, "q_now");
-        // optional: histories saved without them restart from the present
-        // charges in a repeated call at time_now
+        // without them, a repeated call at time_now starts from the present
+        // charges
         history.q_start = get_value_or<std::vector<double>>(
             params, "q_start", std::vector<double>{});
         history.extrapolated =
