@@ -191,6 +191,37 @@ class InteractionsBondedTest(ut.TestCase):
             r_cut,
             test_breakage=False)
 
+    @utx.skipIfMissingFeatures(["ELECTROSTATICS"])
+    def test_coulomb_sr_without_solver(self):
+        system = self.system
+        bond = espressomd.interactions.BondedCoulombSRBond(q1q2=2.)
+        system.bonded_inter.add(bond)
+        p1, p2 = system.part.all()
+        p2.pos = p1.pos + self.axis
+
+        # a bond that isn't attached to a particle needs no solver
+        system.integrator.run(0, recalc_forces=True)
+        self.assertEqual(system.analysis.energy()["total"], 0.)
+        self.assertEqual(system.analysis.pressure()["total"], 0.)
+
+        p1.bonds = ((bond, p2),)
+        error_msg = "BondedCoulombSRBond requires an electrostatics solver"
+        with self.assertRaisesRegex(Exception, error_msg):
+            system.integrator.run(0, recalc_forces=True)
+        with self.assertRaisesRegex(Exception, error_msg):
+            system.analysis.energy()
+        with self.assertRaisesRegex(Exception, error_msg):
+            system.analysis.pressure()
+        with self.assertRaisesRegex(Exception, error_msg):
+            system.analysis.particle_bond_energy(p1, p1.bonds[0])
+
+        # the system can be used once a solver is active
+        system.electrostatics.solver = espressomd.electrostatics.DH(
+            prefactor=2., kappa=0., r_cut=2.)
+        system.integrator.run(0)
+        np.testing.assert_allclose(np.copy(p2.f), 4. * self.axis)
+        self.assertAlmostEqual(system.analysis.energy()["total"], 4.)
+
     def test_quartic(self):
         k0 = 2.
         k1 = 5.

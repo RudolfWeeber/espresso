@@ -28,6 +28,12 @@ void bond_broken_error(int id, std::span<const int> partner_ids);
 
 void bond_resolution_error(std::span<const int> partner_ids);
 
+/** Report a short-range Coulomb bond without an electrostatics solver. */
+void bond_missing_solver_error();
+
+/** Report a thermalized bond in an energy or pressure calculation. */
+void bond_thermalized_error();
+
 /**
  * Exception indicating that a particle id
  * could not be resolved.

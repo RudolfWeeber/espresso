@@ -30,6 +30,7 @@
 #include "BoxGeometry.hpp"
 #include "Observable_stat.hpp"
 #include "Particle.hpp"
+#include "bond_error.hpp"
 #include "errorhandling.hpp"
 #include "exclusions.hpp"
 #include "forces_inline.hpp"
@@ -50,6 +51,10 @@ calc_bonded_virial_pressure_tensor(
     Bonded_IA_Parameters const &iaparams, Utils::Vector3d const &pos1,
     Utils::Vector3d const &pos2, BoxGeometry const &box_geo,
     Coulomb::ShortRangeForceKernel::kernel_type const *kernel, double q1q2) {
+  if (std::holds_alternative<ThermalizedBond>(iaparams)) {
+    bond_thermalized_error();
+    return Utils::Matrix<double, 3, 3>{};
+  }
   auto const dx = box_geo.get_mi_vector(pos1, pos2);
   auto const pair_force = calc_bond_pair_force(iaparams, dx,
 #ifdef ESPRESSO_ELECTROSTATICS

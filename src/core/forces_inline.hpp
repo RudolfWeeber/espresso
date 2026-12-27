@@ -209,6 +209,10 @@ inline std::optional<Utils::Vector3d> calc_bond_pair_force(
     return iap->force(q1q2, dx);
   }
   if (auto const *iap = std::get_if<BondedCoulombSR>(&iaparams)) {
+    if (kernel == nullptr) {
+      bond_missing_solver_error();
+      return Utils::Vector3d{};
+    }
     return iap->force(dx, *kernel);
   }
 #endif

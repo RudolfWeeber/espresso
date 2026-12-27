@@ -197,6 +197,10 @@ inline std::optional<double> calc_pair_bonded_energy(
     return iap->energy(q1q2, dx);
   }
   if (auto const *iap = std::get_if<BondedCoulombSR>(&iaparams)) {
+    if (kernel == nullptr) {
+      bond_missing_solver_error();
+      return 0.;
+    }
     return iap->energy(pos1, pos2, dx, *kernel);
   }
 #endif
@@ -212,6 +216,10 @@ inline std::optional<double> calc_pair_bonded_energy(
 #endif
   if (std::get_if<VirtualBond>(&iaparams)) {
     return {0.};
+  }
+  if (std::get_if<ThermalizedBond>(&iaparams)) {
+    bond_thermalized_error();
+    return 0.;
   }
   throw BondUnknownTypeError();
 }

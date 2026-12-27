@@ -49,3 +49,12 @@ void bond_resolution_error(std::span<const int> partner_ids) {
     first = false;
   }
 }
+
+void bond_missing_solver_error() {
+  runtimeErrorMsg() << "BondedCoulombSRBond requires an electrostatics solver";
+}
+
+void bond_thermalized_error() {
+  runtimeErrorMsg() << "ThermalizedBond is not supported in energy and "
+                       "pressure calculations";
+}

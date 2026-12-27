@@ -162,6 +162,19 @@ class ThermalizedBond(ut.TestCase, thermostats_common.ThermostatsCommon):
         p1.bonds = ((bond, p2),)
         with self.assertRaisesRegex(Exception, "bond broken between particles"):
             self.system.integrator.run(steps=0, recalc_forces=True)
+        # energy and pressure aren't defined for this bond
+        p2.pos = [0., 0., 1.]
+        error_msg = "ThermalizedBond is not supported in energy and pressure calculations"
+        with self.assertRaisesRegex(Exception, error_msg):
+            self.system.analysis.energy()
+        with self.assertRaisesRegex(Exception, error_msg):
+            self.system.analysis.pressure()
+        with self.assertRaisesRegex(Exception, error_msg):
+            self.system.analysis.particle_bond_energy(p1, p1.bonds[0])
+        self.system.integrator.run(steps=0, recalc_forces=True)
+        p1.bonds = ()
+        self.assertEqual(self.system.analysis.energy()["bonded"], 0.)
+        self.assertEqual(self.system.analysis.pressure()["bonded"], 0.)
 
 
 if __name__ == "__main__":

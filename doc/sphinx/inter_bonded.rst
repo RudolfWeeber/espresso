@@ -158,7 +158,8 @@ This bond can be instantiated via
     subtr_p3m_sr = espressomd.interactions.BondedCoulombSRBond(q1q2=<float>)
 
 The parameter ``q1q2`` sets the charge factor of the short-range P3M interaction.
-It can differ from the actual particle charges.  This specialized bond can be
+It can differ from the actual particle charges. An electrostatics solver
+must be active when the bond is evaluated. This specialized bond can be
 used to cancel or add **only the short-range** electrostatic part
 of the P3M solver. A use case is described in :ref:`Particle polarizability with
 thermalized cold Drude oscillators`.
@@ -203,7 +204,8 @@ A thermalized bond can be instantiated via
 
 This bond can be used to apply Langevin thermalization on the centre of mass
 and the distance of a particle pair.  Each thermostat can have its own
-temperature and friction coefficient.
+temperature and friction coefficient. The bond is not supported in energy
+and pressure calculations.
 
 The bond is closely related to simulating :ref:`Particle polarizability with
 thermalized cold Drude oscillators`.
